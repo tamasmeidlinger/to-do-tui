@@ -310,6 +310,7 @@ class TodoApp(App[None]):
         Binding("d", "delete_todo", "Delete", show=False),
         Binding("e", "edit_todo", "Edit", show=False),
         Binding("r", "rearrange_todo", "Reorder", show=False),
+        Binding("m", "move_todo", "Move to category", show=False),
         Binding("space", "toggle_weekly_task", "Toggle done", show=False),
     ]
 
@@ -573,6 +574,7 @@ class TodoApp(App[None]):
                 ("d", "delete"),
                 ("e", "edit"),
                 ("r", "reorder"),
+                ("m", "move category"),
                 ("Esc", "back"),
             ]
         else:
@@ -599,7 +601,7 @@ class TodoApp(App[None]):
         try:
             start = date.fromisoformat(self.weekly_data["start_date"])
             end = date.fromisoformat(self.weekly_data["end_date"])
-        except KeyError, TypeError, ValueError:
+        except (KeyError, TypeError, ValueError):
             return "Weekly tasks"
         start_month = MONTH_ABBREVIATIONS[start.month - 1]
         end_month = MONTH_ABBREVIATIONS[end.month - 1]
@@ -608,7 +610,7 @@ class TodoApp(App[None]):
     def _format_day_date(self) -> str:
         try:
             selected = date.fromisoformat(self.day_data["date"])
-        except KeyError, TypeError, ValueError:
+        except (KeyError, TypeError, ValueError):
             return "Choose a date"
         return f"{selected.day} {MONTH_ABBREVIATIONS[selected.month - 1]}"
 
@@ -970,6 +972,77 @@ class TodoApp(App[None]):
         else:
             self._set_message(self.message or "Delete failed")
 
+    def action_move_todo(self) -> None:
+        if self.weekly_mode or self.day_todos_mode or not self.select_mode:
+            return
+        todo, source_category = self.current_todo, self.current_category
+        if not todo or not source_category:
+            return
+        target_categories = [
+            category
+            for category in self.categories
+            if category.get("id") != source_category.get("id")
+        ]
+        if not target_categories:
+            self._set_message("No other category to move this to-do to")
+            return
+        title = str(todo.get("title", ""))
+        self.push_screen(
+            CategoryPickerDialog(
+                target_categories,
+                title=f"Move {title!r} to a category",
+            ),
+            lambda selected: self._moved_todo(
+                selected, source_category, todo, target_categories
+            ),
+        )
+
+    def _moved_todo(
+        self,
+        selected: int | None,
+        source_category: dict[str, Any],
+        todo: dict[str, Any],
+        target_categories: list[dict[str, Any]],
+    ) -> None:
+        if selected is None:
+            return
+        if not 0 <= selected < len(target_categories):
+            self._set_message("Move failed: no category selected")
+            return
+
+        target_category = target_categories[selected]
+        self.message = ""
+        if not add_todo(
+            target_category["id"], self.path, dict(todo), self._report_error
+        ):
+            self._set_message(self.message or "Move failed")
+            self.refresh_view()
+            return
+
+        self.message = ""
+        if not delete_todo(
+            source_category["id"], self.path, todo["id"], self._report_error
+        ):
+            removal_error = self.message or "could not remove the original to-do"
+            self.message = ""
+            if delete_todo(
+                target_category["id"], self.path, todo["id"], self._report_error
+            ):
+                self._set_message(
+                    f"Move failed: {removal_error}. The original to-do was kept."
+                )
+            else:
+                rollback_error = self.message or "could not remove the added copy"
+                self._set_message(
+                    f"Move incomplete: {removal_error}; rollback failed: {rollback_error}"
+                )
+            self.refresh_view()
+            return
+
+        self._load_data()
+        self._set_message("To-do moved")
+        self.refresh_view()
+
     def action_edit_todo(self) -> None:
         if self.weekly_mode:
             if not self.weekly_insert_mode:
@@ -1309,6 +1382,107 @@ class TodoApp(App[None]):
         else:
             self._set_message(self.message or "Date was not saved")
         self.refresh_view()
+
+
+class CategoryPickerDialog(ModalScreen[int | None]):
+    """Keyboard-operated picker for choosing a destination category."""
+
+    BINDINGS = [
+        Binding("escape", "cancel", show=False, priority=True),
+        Binding("enter", "choose", show=False, priority=True),
+        Binding("j", "next_category", show=False, priority=True),
+        Binding("down", "next_category", show=False, priority=True),
+        Binding("k", "previous_category", show=False, priority=True),
+        Binding("up", "previous_category", show=False, priority=True),
+        *[
+            Binding(
+                str(index),
+                f"choose_category({index - 1})",
+                show=False,
+                priority=True,
+            )
+            for index in range(1, 10)
+        ],
+    ]
+    CSS = """
+    CategoryPickerDialog {
+        align: center middle;
+        background: $background 85%;
+    }
+    #category-dialog {
+        width: 70%;
+        height: auto;
+        max-width: 80;
+        border: round $accent;
+        background: $background;
+        padding: 1 2;
+    }
+    #category-dialog-title {
+        height: auto;
+        margin-bottom: 1;
+        text-style: bold;
+    }
+    #category-options {
+        height: auto;
+    }
+    #category-dialog-help {
+        height: 2;
+        margin-top: 1;
+        color: $secondary;
+    }
+    """
+
+    def __init__(self, categories: list[dict[str, Any]], *, title: str):
+        super().__init__()
+        self.categories = categories
+        self.title_text = title
+        self.selected_index = 0
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="category-dialog"):
+            yield Static(self.title_text, id="category-dialog-title", markup=False)
+            yield Static("", id="category-options", markup=False)
+            yield Static(
+                "j/k or ↑/↓: select  ·  1-9 or Enter: choose  ·  Esc: cancel",
+                id="category-dialog-help",
+                markup=False,
+            )
+
+    def on_mount(self) -> None:
+        self.refresh_options()
+
+    def refresh_options(self) -> None:
+        options = Text()
+        for index, category in enumerate(self.categories):
+            name = str(category.get("categoryName") or "Category").replace("\n", " ")
+            line = Text(f"{index + 1}. {name}")
+            if index == self.selected_index:
+                line.stylize("bold reverse")
+            options.append(line)
+            if index < len(self.categories) - 1:
+                options.append("\n")
+        self.query_one("#category-options", Static).update(options)
+
+    def action_next_category(self) -> None:
+        if self.categories:
+            self.selected_index = (self.selected_index + 1) % len(self.categories)
+            self.refresh_options()
+
+    def action_previous_category(self) -> None:
+        if self.categories:
+            self.selected_index = (self.selected_index - 1) % len(self.categories)
+            self.refresh_options()
+
+    def action_choose_category(self, index: int) -> None:
+        if 0 <= index < len(self.categories):
+            self.dismiss(index)
+
+    def action_choose(self) -> None:
+        if self.categories:
+            self.dismiss(self.selected_index)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
 
 
 class DatePickerDialog(ModalScreen[str | None]):
