@@ -6,7 +6,7 @@ import calendar
 import json
 import os
 import sys
-from datetime import date
+from datetime import date, timedelta
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -30,9 +30,6 @@ from rich.text import Text
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
-WEEKLY_UTILS = PROJECT_ROOT / "utils" / "weekly-tasks"
-if str(WEEKLY_UTILS) not in sys.path:
-    sys.path.insert(0, str(WEEKLY_UTILS))
 DAY_TODO_UTILS = PROJECT_ROOT / "utils" / "todo-on-day-x"
 if str(DAY_TODO_UTILS) not in sys.path:
     sys.path.insert(0, str(DAY_TODO_UTILS))
@@ -45,14 +42,6 @@ from utils.edit_todo import edit_todo
 from utils.rearrange_categories import rearrange_categories
 from utils.rearrange_todos import rearrange_todos
 from utils.todo_priority import update_todo_priority
-from weekly_tasks import (
-    add_weekly_task,
-    delete_weekly_task,
-    load_weekly_tasks,
-    rearrange_weekly_task,
-    set_weekly_dates,
-    toggle_weekly_task,
-)
 from todo_on_day_x import (
     add_day_todo,
     delete_day_todo,
@@ -310,7 +299,7 @@ class TodoApp(App[None]):
 
     BINDINGS = [
         *_category_bindings(),
-        Binding("0", "enter_weekly", "Weekly tasks"),
+        Binding("0", "enter_date_filter", "Date filter"),
         Binding("ctrl+j", "enter_day_todos", "To-dos for a day"),
         Binding("i", "enter_select", "Select / insert mode"),
         Binding("enter", "enter_select", show=False),
@@ -324,13 +313,13 @@ class TodoApp(App[None]):
         Binding("up", "move_up", show=False),
         Binding("a", "add_todo", "Add", show=False),
         Binding("v", "view_todo", "View", show=False),
-        Binding("d", "delete_todo", "Delete", show=False),
+        Binding("d", "date_or_delete", "Date / delete", show=False),
+        Binding("x", "delete_selected_todo", "Delete", show=False),
         Binding("e", "edit_todo", "Edit", show=False),
         Binding("r", "rearrange_todo", "Reorder", show=False),
         Binding("m", "move_todo", "Move to category", show=False),
         Binding("-", "decrease_priority", "Lower priority", show=False),
         Binding("+", "increase_priority", "Raise priority", show=False),
-        Binding("space", "toggle_weekly_task", "Toggle done", show=False),
     ]
 
     def __init__(self, path: str | Path | None = None):
@@ -377,20 +366,15 @@ class TodoApp(App[None]):
         self.path = (
             Path(path) if path is not None else Path.cwd() / "data" / "to-do-test.json"
         )
-        self.weekly_path = PROJECT_ROOT / "data" / "weekly-tasks.json"
         self.day_todos_path = PROJECT_ROOT / "data" / "todo-on-day-x.json"
         self.categories: list[dict[str, Any]] = []
         self.category_index = 0
         self.todo_index = 0
         self.select_mode = False
-        self.weekly_mode = False
-        self.weekly_insert_mode = False
-        self.weekly_index = 0
-        self.weekly_data: dict[str, Any] = {
-            "start_date": "",
-            "end_date": "",
-            "items": [],
-        }
+        today = date.today()
+        self.date_filter_start = today - timedelta(days=today.weekday())
+        self.date_filter_end = self.date_filter_start + timedelta(days=6)
+        self.date_filter_mode = False
         self.day_todos_mode = False
         self.day_select_mode = False
         self.day_todo_index = 0
@@ -419,15 +403,27 @@ class TodoApp(App[None]):
         return None
 
     @property
-    def current_weekly_items(self) -> list[dict[str, Any]]:
-        items = self.weekly_data.get("items", [])
-        return items if isinstance(items, list) else []
-
-    @property
-    def current_weekly_task(self) -> dict[str, Any] | None:
-        if 0 <= self.weekly_index < len(self.current_weekly_items):
-            return self.current_weekly_items[self.weekly_index]
-        return None
+    def date_filtered_todos(self) -> list[tuple[str, dict[str, Any]]]:
+        matching: list[tuple[str, dict[str, Any]]] = []
+        for category in self.categories:
+            todos = category.get("toDos", [])
+            if not isinstance(todos, list):
+                continue
+            category_name = str(category.get("categoryName") or "Category")
+            for todo in todos:
+                if not isinstance(todo, dict):
+                    continue
+                try:
+                    todo_date = date.fromisoformat(todo.get("date", ""))
+                except (TypeError, ValueError):
+                    continue
+                if self.date_filter_start <= todo_date <= self.date_filter_end:
+                    matching.append((category_name, todo))
+        return sorted(
+            matching,
+            key=lambda item: _todo_priority(item[1]),
+            reverse=True,
+        )
 
     @property
     def current_day_todos(self) -> list[dict[str, Any]]:
@@ -478,45 +474,33 @@ class TodoApp(App[None]):
         if not self.is_mounted:
             return
         category = self.current_category
-        if self.weekly_mode:
-            heading = "Weekly tasks"
+        if self.date_filter_mode:
+            heading = "To-dos by date"
         elif self.day_todos_mode:
             heading = "To-do on day x"
         else:
             heading = category.get("categoryName", "Todos") if category else "Todos"
         self.query_one("#todo-heading", Static).update(Text(str(heading)))
-        if self.weekly_mode:
-            mode_label = "INSERT" if self.weekly_insert_mode else "NORMAL"
+        if self.date_filter_mode:
+            mode_label = "FILTER"
         elif self.day_todos_mode:
             mode_label = "SELECT" if self.day_select_mode else "NORMAL"
         else:
             mode_label = "SELECT" if self.select_mode else "NORMAL"
         self.query_one("#mode", Static).update(mode_label)
         self._update_status()
-        section_mode = self.weekly_mode or self.day_todos_mode
+        section_mode = self.date_filter_mode or self.day_todos_mode
         self.query_one("#categories").set_class(section_mode, "hidden")
         section_header = self.query_one("#section-header", Static)
         section_header.set_class(section_mode, "visible")
-        if self.weekly_mode:
-            section_header.update(self._format_week_range())
+        if self.date_filter_mode:
+            section_header.update(self._format_date_range())
         elif self.day_todos_mode:
             section_header.update(self._format_day_date())
 
         rendered = Text()
-        if self.weekly_mode:
-            if not self.current_weekly_items:
-                rendered.append("No weekly tasks yet.", style="dim")
-            else:
-                for index, task in enumerate(self.current_weekly_items):
-                    checkbox = "[x]" if task.get("done") else "[ ]"
-                    line = Text(f"{index + 1}. {checkbox} {task.get('name', '')}")
-                    if task.get("done"):
-                        line.stylize("dim strike")
-                    if self.weekly_insert_mode and index == self.weekly_index:
-                        line.stylize("bold reverse")
-                    rendered.append(line)
-                    if index < len(self.current_weekly_items) - 1:
-                        rendered.append("\n")
+        if self.date_filter_mode:
+            self._render_date_filtered_todos(rendered)
         elif self.day_todos_mode:
             if not self.current_day_todos:
                 rendered.append("Nothing to do", style="dim")
@@ -545,25 +529,43 @@ class TodoApp(App[None]):
                 ):
                     priority = 1
                 priority_label = f"!{priority}"
+                try:
+                    selected_date = date.fromisoformat(todo.get("date", ""))
+                    date_label = (
+                        f"{selected_date.day} "
+                        f"{MONTH_ABBREVIATIONS[selected_date.month - 1]}"
+                    )
+                except (TypeError, ValueError):
+                    date_label = ""
+                suffix_width = cell_len(priority_label)
+                if date_label:
+                    suffix_width += cell_len(date_label) + 1
                 title_width = max(
                     0,
                     line_width
                     - cell_len(prefix)
-                    - cell_len(priority_label)
+                    - suffix_width
                     - 1,
                 )
                 if cell_len(title) > title_width:
                     while title and cell_len(title + "…") > title_width:
                         title = title[:-1]
                     title = f"{title}…" if title_width else ""
+                selected = self.select_mode and index == self.todo_index
                 line = Text(f"{prefix}{title}")
                 gap = max(
                     1,
-                    line_width - cell_len(line.plain) - cell_len(priority_label),
+                    line_width - cell_len(line.plain) - suffix_width,
                 )
                 line.append(" " * gap)
+                if date_label:
+                    line.append(
+                        date_label,
+                        style="bold reverse" if selected else "dim",
+                    )
+                    line.append(" ")
                 line.append(priority_label, style=PRIORITY_COLORS[priority])
-                if self.select_mode and index == self.todo_index:
+                if selected:
                     line.stylize("bold reverse")
                 rendered.append(line)
                 if index < len(self.current_todos) - 1:
@@ -582,20 +584,12 @@ class TodoApp(App[None]):
             category_tab.update(Text(category_labels[index]) if visible else "")
             category_tab.set_class(not visible, "hidden")
             category_tab.set_class(visible and index == self.category_index, "active")
-        if self.weekly_mode:
-            help_items = (
-                [
-                    ("j/k", "move"),
-                    ("a", "add"),
-                    ("Space", "toggle"),
-                    ("d", "remove"),
-                    ("e", "dates"),
-                    ("r", "reorder"),
-                    ("Esc", "normal mode"),
-                ]
-                if self.weekly_insert_mode
-                else [("i", "insert"), ("Esc", "back to to-dos")]
-            )
+        if self.date_filter_mode:
+            help_items = [
+                ("e", "change range"),
+                ("j/k", "scroll"),
+                ("Esc", "back to to-dos"),
+            ]
         elif self.day_todos_mode:
             help_items = (
                 [
@@ -621,7 +615,8 @@ class TodoApp(App[None]):
                 ("-/+", "lower/raise priority"),
                 ("a", "add"),
                 ("v", "view"),
-                ("d", "delete"),
+                ("d", "date"),
+                ("x", "delete"),
                 ("e", "edit"),
                 ("m", "move category"),
                 ("Esc", "back"),
@@ -634,7 +629,7 @@ class TodoApp(App[None]):
                 ("d", "delete category"),
                 ("r", "reorder categories"),
                 ("i", "select"),
-                ("0", "weekly"),
+                ("0", "date filter"),
                 ("Ctrl+J", "day to-dos"),
                 ("Esc", "quit"),
             ]
@@ -646,15 +641,50 @@ class TodoApp(App[None]):
             help_text.append(f" {description}")
         self.query_one("#help", Static).update(help_text)
 
-    def _format_week_range(self) -> str:
-        try:
-            start = date.fromisoformat(self.weekly_data["start_date"])
-            end = date.fromisoformat(self.weekly_data["end_date"])
-        except (KeyError, TypeError, ValueError):
-            return "Weekly tasks"
-        start_month = MONTH_ABBREVIATIONS[start.month - 1]
-        end_month = MONTH_ABBREVIATIONS[end.month - 1]
-        return f"{start.day} {start_month} - {end.day} {end_month}"
+    def _render_date_filtered_todos(self, rendered: Text) -> None:
+        todos = self.date_filtered_todos
+        if not todos:
+            rendered.append("No dated to-dos in this range.", style="dim")
+            return
+
+        line_width = self.query_one("#todo-lines", Static).size.width
+        for index, (category_name, todo) in enumerate(todos):
+            title = f"{category_name}: {todo.get('title', '')}".replace("\n", " ")
+            prefix = f"{index + 1}. "
+            selected_date = date.fromisoformat(todo["date"])
+            date_label = (
+                f"{selected_date.day} "
+                f"{MONTH_ABBREVIATIONS[selected_date.month - 1]}"
+            )
+            priority = _todo_priority(todo)
+            priority_label = f"!{priority}"
+            suffix_width = cell_len(date_label) + 1 + cell_len(priority_label)
+            title_width = max(
+                0,
+                line_width - cell_len(prefix) - suffix_width - 1,
+            )
+            if cell_len(title) > title_width:
+                while title and cell_len(title + "…") > title_width:
+                    title = title[:-1]
+                title = f"{title}…" if title_width else ""
+
+            line = Text(f"{prefix}{title}")
+            gap = max(1, line_width - cell_len(line.plain) - suffix_width)
+            line.append(" " * gap)
+            line.append(date_label, style="dim")
+            line.append(" ")
+            line.append(priority_label, style=PRIORITY_COLORS[priority])
+            rendered.append(line)
+            if index < len(todos) - 1:
+                rendered.append("\n")
+
+    def _format_date_range(self) -> str:
+        start_month = MONTH_ABBREVIATIONS[self.date_filter_start.month - 1]
+        end_month = MONTH_ABBREVIATIONS[self.date_filter_end.month - 1]
+        return (
+            f"{self.date_filter_start.day} {start_month} - "
+            f"{self.date_filter_end.day} {end_month}"
+        )
 
     def _format_day_date(self) -> str:
         try:
@@ -689,7 +719,13 @@ class TodoApp(App[None]):
         ):
             return "error"
         elif normalized.startswith(
-            ("maximum", "title cannot", "category name cannot", "enter a whole number")
+            (
+                "maximum",
+                "title cannot",
+                "category name cannot",
+                "enter a whole number",
+                "choose a valid date",
+            )
         ):
             return "warning"
         elif normalized.endswith((" added", " deleted", " saved", " moved")):
@@ -699,19 +735,15 @@ class TodoApp(App[None]):
     def _report_error(self, message: str) -> None:
         self._set_message(f"Error: {message}")
 
-    def action_enter_weekly(self) -> None:
-        if self.select_mode or self.weekly_mode or self.day_todos_mode:
+    def action_enter_date_filter(self) -> None:
+        if self.select_mode or self.date_filter_mode or self.day_todos_mode:
             return
-        self.weekly_mode = True
-        self.weekly_insert_mode = False
-        self.weekly_data = load_weekly_tasks(self.weekly_path, self._report_error)
-        self.weekly_index = min(
-            self.weekly_index, max(0, len(self.current_weekly_items) - 1)
-        )
+        self.date_filter_mode = True
+        self._set_message("")
         self.refresh_view()
 
     def action_enter_day_todos(self) -> None:
-        if self.select_mode or self.weekly_mode or self.day_todos_mode:
+        if self.select_mode or self.date_filter_mode or self.day_todos_mode:
             return
         self.day_todos_mode = True
         self.day_select_mode = False
@@ -723,7 +755,7 @@ class TodoApp(App[None]):
 
     def action_select_category(self, index: int) -> None:
         if (
-            not self.weekly_mode
+            not self.date_filter_mode
             and not self.day_todos_mode
             and not self.select_mode
             and 0 <= index < len(self.categories)
@@ -734,13 +766,7 @@ class TodoApp(App[None]):
             self.refresh_view()
 
     def action_enter_select(self) -> None:
-        if self.weekly_mode:
-            self.weekly_insert_mode = True
-            self.weekly_index = min(
-                self.weekly_index, max(0, len(self.current_weekly_items) - 1)
-            )
-            self._set_message("Insert mode")
-            self.refresh_view()
+        if self.date_filter_mode:
             return
         if self.day_todos_mode:
             self.day_select_mode = True
@@ -757,13 +783,9 @@ class TodoApp(App[None]):
             self.refresh_view()
 
     def action_back(self) -> None:
-        if self.weekly_mode:
-            if self.weekly_insert_mode:
-                self.weekly_insert_mode = False
-                self._set_message("Normal mode")
-            else:
-                self.weekly_mode = False
-                self._set_message("Back to to-dos")
+        if self.date_filter_mode:
+            self.date_filter_mode = False
+            self._set_message("Back to to-dos")
             self.refresh_view()
             return
         if self.day_todos_mode:
@@ -783,11 +805,8 @@ class TodoApp(App[None]):
             self.exit()
 
     def action_move_down(self) -> None:
-        if self.weekly_mode and self.weekly_insert_mode and self.current_weekly_items:
-            self.weekly_index = min(
-                len(self.current_weekly_items) - 1, self.weekly_index + 1
-            )
-            self.refresh_view()
+        if self.date_filter_mode:
+            self.query_one("#todo-scroll", VerticalScroll).scroll_down(animate=False)
             return
         if self.day_todos_mode and self.day_select_mode and self.current_day_todos:
             self.day_todo_index = min(
@@ -800,9 +819,8 @@ class TodoApp(App[None]):
             self.refresh_view()
 
     def action_move_up(self) -> None:
-        if self.weekly_mode and self.weekly_insert_mode and self.current_weekly_items:
-            self.weekly_index = max(0, self.weekly_index - 1)
-            self.refresh_view()
+        if self.date_filter_mode:
+            self.query_one("#todo-scroll", VerticalScroll).scroll_up(animate=False)
             return
         if self.day_todos_mode and self.day_select_mode and self.current_day_todos:
             self.day_todo_index = max(0, self.day_todo_index - 1)
@@ -813,7 +831,10 @@ class TodoApp(App[None]):
             self.refresh_view()
 
     def action_previous_category(self) -> None:
-        if not self.weekly_mode and not self.day_todos_mode and not self.select_mode:
+        if self.date_filter_mode:
+            self.action_move_down()
+            return
+        if not self.day_todos_mode and not self.select_mode:
             if self.categories:
                 self.category_index = (self.category_index - 1) % len(self.categories)
                 self.todo_index = 0
@@ -823,7 +844,10 @@ class TodoApp(App[None]):
         self.action_move_down()
 
     def action_next_category(self) -> None:
-        if not self.weekly_mode and not self.day_todos_mode and not self.select_mode:
+        if self.date_filter_mode:
+            self.action_move_up()
+            return
+        if not self.day_todos_mode and not self.select_mode:
             if self.categories:
                 self.category_index = (self.category_index + 1) % len(self.categories)
                 self.todo_index = 0
@@ -839,7 +863,7 @@ class TodoApp(App[None]):
         self._change_todo_priority(1)
 
     def _change_todo_priority(self, amount: int) -> None:
-        if self.weekly_mode or self.day_todos_mode or not self.select_mode:
+        if self.date_filter_mode or self.day_todos_mode or not self.select_mode:
             return
         todo, category = self.current_todo, self.current_category
         if not todo or not category:
@@ -876,13 +900,7 @@ class TodoApp(App[None]):
         self.refresh_view()
 
     def action_add_todo(self) -> None:
-        if self.weekly_mode:
-            if not self.weekly_insert_mode:
-                return
-            self.push_screen(
-                FormDialog("Add weekly task", [("Name", "", False)]),
-                self._added_weekly_task,
-            )
+        if self.date_filter_mode:
             return
         if self.day_todos_mode:
             if not self.day_select_mode:
@@ -909,7 +927,12 @@ class TodoApp(App[None]):
         self.push_screen(
             FormDialog(
                 "Add a to-do",
-                [("Title", "", False), ("Details", "", True)],
+                [
+                    ("Title", "", False),
+                    ("Details", "", True),
+                    ("Date (optional)", "", False),
+                ],
+                date_fields={2},
             ),
             self._added_todo,
         )
@@ -934,16 +957,29 @@ class TodoApp(App[None]):
     def _added_todo(self, values: list[str] | None) -> None:
         if values is None:
             return
-        title, details = values
+        title, details, selected_date = values
         if not title.strip():
             self._set_message("Title cannot be empty")
             return
+        selected_date = selected_date.strip()
+        if selected_date:
+            try:
+                parsed_date = date.fromisoformat(selected_date)
+            except ValueError:
+                self._set_message("Choose a valid date")
+                return
+            if parsed_date.isoformat() != selected_date:
+                self._set_message("Choose a valid date")
+                return
         category = self.current_category
         self.message = ""
+        new_todo = {"title": title, "details": details or None, "priority": 1}
+        if selected_date:
+            new_todo["date"] = selected_date
         if category and add_todo(
             category["id"],
             self.path,
-            {"title": title, "details": details or None, "priority": 1},
+            new_todo,
             self._report_error,
         ):
             self._load_data()
@@ -968,26 +1004,14 @@ class TodoApp(App[None]):
             )
             return
         todo = self.current_todo
-        if self.weekly_mode or not self.select_mode or not todo:
+        if self.date_filter_mode or not self.select_mode or not todo:
             return
         title = str(todo.get("title", ""))
         details = str(todo.get("details") or "(No details)")
         self.push_screen(InfoDialog(title, "", body=details, confirm_label="Close"))
 
     def action_delete_todo(self) -> None:
-        if self.weekly_mode:
-            task = self.current_weekly_task
-            if not self.weekly_insert_mode or not task:
-                return
-            self.push_screen(
-                InfoDialog(
-                    f"Delete {task['name']}?",
-                    "Are you sure you want to delete this weekly task?",
-                    confirm_label="Delete",
-                    destructive=True,
-                ),
-                lambda confirmed: self._deleted_weekly_task(confirmed, task),
-            )
+        if self.date_filter_mode:
             return
         if self.day_todos_mode:
             todo = self.current_day_todo
@@ -1035,6 +1059,18 @@ class TodoApp(App[None]):
             lambda confirmed: self._deleted_todo(confirmed, category, todo),
         )
 
+    def action_date_or_delete(self) -> None:
+        if self.date_filter_mode:
+            return
+        if self.select_mode and not self.day_todos_mode:
+            self.action_edit_todo_date()
+            return
+        self.action_delete_todo()
+
+    def action_delete_selected_todo(self) -> None:
+        if not self.date_filter_mode and (self.day_todos_mode or self.select_mode):
+            self.action_delete_todo()
+
     def _deleted_category(
         self, confirmed: bool | None, category: dict[str, Any]
     ) -> None:
@@ -1065,7 +1101,7 @@ class TodoApp(App[None]):
             self._set_message(self.message or "Delete failed")
 
     def action_move_todo(self) -> None:
-        if self.weekly_mode or self.day_todos_mode or not self.select_mode:
+        if self.date_filter_mode or self.day_todos_mode or not self.select_mode:
             return
         todo, source_category = self.current_todo, self.current_category
         if not todo or not source_category:
@@ -1136,22 +1172,10 @@ class TodoApp(App[None]):
         self.refresh_view()
 
     def action_edit_todo(self) -> None:
-        if self.weekly_mode:
-            if not self.weekly_insert_mode:
-                return
+        if self.date_filter_mode:
             self.push_screen(
-                FormDialog(
-                    "Edit date range",
-                    [
-                        (
-                            "Start date (YYYY-MM-DD)",
-                            self.weekly_data["start_date"],
-                            False,
-                        ),
-                        ("End date (YYYY-MM-DD)", self.weekly_data["end_date"], False),
-                    ],
-                ),
-                self._edited_week_dates,
+                DateRangePickerDialog(self.date_filter_start, self.date_filter_end),
+                self._changed_date_filter,
             )
             return
         if self.day_todos_mode:
@@ -1191,6 +1215,24 @@ class TodoApp(App[None]):
             lambda values: self._edited_todo(values, todo),
         )
 
+    def action_edit_todo_date(self) -> None:
+        todo, category = self.current_todo, self.current_category
+        if self.date_filter_mode or self.day_todos_mode or not self.select_mode:
+            return
+        if not todo or not category:
+            return
+        current_date = todo.get("date")
+        try:
+            initial_date = date.fromisoformat(current_date)
+        except (TypeError, ValueError):
+            initial_date = date.today()
+        self.push_screen(
+            DatePickerDialog(initial_date.isoformat()),
+            lambda selected_date: self._edited_todo_date(
+                selected_date, category, todo
+            ),
+        )
+
     def _edited_todo(self, values: list[str] | None, todo: dict[str, Any]) -> None:
         if values is None:
             return
@@ -1210,24 +1252,33 @@ class TodoApp(App[None]):
             self._set_message(self.message or "Edit failed")
         self.refresh_view()
 
-    def action_rearrange_todo(self) -> None:
-        if self.weekly_mode:
-            task = self.current_weekly_task
-            if not self.weekly_insert_mode or not task:
-                return
-            self.push_screen(
-                FormDialog(
-                    "Reorder weekly task",
-                    [
-                        (
-                            f"Position (1-{len(self.current_weekly_items)})",
-                            str(self.weekly_index + 1),
-                            False,
-                        )
-                    ],
-                ),
-                lambda values: self._rearranged_weekly_task(values, task),
+    def _edited_todo_date(
+        self,
+        selected_date: str | None,
+        category: dict[str, Any],
+        todo: dict[str, Any],
+    ) -> None:
+        if selected_date is None:
+            return
+        self.message = ""
+        ok = edit_todo(
+            category["id"],
+            self.path,
+            todo["id"],
+            editDate=selected_date,
+            on_error=self._report_error,
+        )
+        if ok:
+            self._load_data()
+            self._set_message(
+                "To-do date cleared" if not selected_date else "To-do date saved"
             )
+        else:
+            self._set_message(self.message or "Date update failed")
+        self.refresh_view()
+
+    def action_rearrange_todo(self) -> None:
+        if self.date_filter_mode:
             return
         if self.day_todos_mode:
             todo = self.current_day_todo
@@ -1294,7 +1345,7 @@ class TodoApp(App[None]):
         self._move_todo_within_priority(-1)
 
     def _move_todo_within_priority(self, amount: int) -> None:
-        if self.weekly_mode or self.day_todos_mode or not self.select_mode:
+        if self.date_filter_mode or self.day_todos_mode or not self.select_mode:
             return
         todo = self.current_todo
         if not todo:
@@ -1376,82 +1427,14 @@ class TodoApp(App[None]):
             self._set_message(self.message or "Reorder failed")
         self.refresh_view()
 
-    def _rearranged_weekly_task(
-        self, values: list[str] | None, task: dict[str, Any]
+    def _changed_date_filter(
+        self, selected_range: tuple[str, str] | None
     ) -> None:
-        if values is None:
+        if selected_range is None:
             return
-        try:
-            place = int(values[0])
-        except ValueError:
-            self._set_message("Enter a whole number")
-            return
-        self.message = ""
-        if rearrange_weekly_task(
-            self.weekly_path, task["id"], place, self._report_error
-        ):
-            self.weekly_data = load_weekly_tasks(self.weekly_path, self._report_error)
-            self.weekly_index = place - 1
-            self._set_message("Weekly task moved")
-        else:
-            self._set_message(self.message or "Reorder failed")
-        self.refresh_view()
-
-    def action_toggle_weekly_task(self) -> None:
-        task = self.current_weekly_task
-        if not self.weekly_mode or not self.weekly_insert_mode or not task:
-            return
-        self.message = ""
-        if toggle_weekly_task(self.weekly_path, task["id"], self._report_error):
-            self.weekly_data = load_weekly_tasks(self.weekly_path, self._report_error)
-            self._set_message(
-                "Task marked done"
-                if task.get("done") is False
-                else "Task marked not done"
-            )
-        else:
-            self._set_message(self.message or "Could not update task")
-        self.refresh_view()
-
-    def _added_weekly_task(self, values: list[str] | None) -> None:
-        if values is None:
-            return
-        self.message = ""
-        if add_weekly_task(self.weekly_path, values[0], self._report_error):
-            self.weekly_data = load_weekly_tasks(self.weekly_path, self._report_error)
-            self.weekly_index = max(0, len(self.current_weekly_items) - 1)
-            self._set_message("Weekly task added")
-        else:
-            self._set_message(self.message or "Add failed")
-        self.refresh_view()
-
-    def _deleted_weekly_task(
-        self, confirmed: bool | None, task: dict[str, Any]
-    ) -> None:
-        if not confirmed:
-            return
-        self.message = ""
-        if delete_weekly_task(self.weekly_path, task["id"], self._report_error):
-            self.weekly_data = load_weekly_tasks(self.weekly_path, self._report_error)
-            self.weekly_index = min(
-                self.weekly_index, max(0, len(self.current_weekly_items) - 1)
-            )
-            self._set_message("Weekly task removed")
-        else:
-            self._set_message(self.message or "Delete failed")
-        self.refresh_view()
-
-    def _edited_week_dates(self, values: list[str] | None) -> None:
-        if values is None:
-            return
-        self.message = ""
-        if set_weekly_dates(
-            self.weekly_path, values[0].strip(), values[1].strip(), self._report_error
-        ):
-            self.weekly_data = load_weekly_tasks(self.weekly_path, self._report_error)
-            self._set_message("Date range saved")
-        else:
-            self._set_message(self.message or "Date range was not saved")
+        self.date_filter_start = date.fromisoformat(selected_range[0])
+        self.date_filter_end = date.fromisoformat(selected_range[1])
+        self._set_message("Date range updated")
         self.refresh_view()
 
     def _added_day_todo(self, values: list[str] | None) -> None:
@@ -1644,6 +1627,7 @@ class DatePickerDialog(ModalScreen[str | None]):
         Binding("H", "previous_month", show=False, priority=True),
         Binding("L", "next_month", show=False, priority=True),
         Binding("S", "today", show=False, priority=True),
+        Binding("c", "clear_date", show=False, priority=True),
     ]
     CSS = """
     DatePickerDialog {
@@ -1692,7 +1676,7 @@ class DatePickerDialog(ModalScreen[str | None]):
             yield Static("", id="date-month")
             yield Static("", id="date-calendar", markup=False)
             yield Static(
-                "h/l day  k/j week  H/L month\nS today  Enter choose  Esc cancel",
+                "h/l day  k/j week  H/L month\nS today  c clear  Enter choose  Esc cancel",
                 id="date-help",
                 markup=False,
             )
@@ -1766,6 +1750,214 @@ class DatePickerDialog(ModalScreen[str | None]):
 
     def action_choose(self) -> None:
         self.dismiss(self.selected_date.isoformat())
+
+    def action_clear_date(self) -> None:
+        self.dismiss("")
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class DateRangePickerDialog(ModalScreen[tuple[str, str] | None]):
+    """Keyboard-operated calendar for choosing a start and end date."""
+
+    BINDINGS = [
+        Binding("escape", "cancel", show=False, priority=True),
+        Binding("enter", "choose_date", show=False, priority=True),
+        Binding("tab", "switch_endpoint", show=False, priority=True),
+        Binding("h", "previous_day", show=False, priority=True),
+        Binding("l", "next_day", show=False, priority=True),
+        Binding("k", "previous_week", show=False, priority=True),
+        Binding("j", "next_week", show=False, priority=True),
+        Binding("H", "previous_month", show=False, priority=True),
+        Binding("L", "next_month", show=False, priority=True),
+        Binding("S", "today", show=False, priority=True),
+        Binding("c", "clear_range", show=False, priority=True),
+    ]
+    CSS = """
+    DateRangePickerDialog {
+        align: center middle;
+        background: $background 85%;
+    }
+    #range-dialog {
+        width: 52;
+        height: auto;
+        border: round $accent;
+        background: $background;
+        padding: 1 2;
+    }
+    #range-heading {
+        height: 1;
+        margin-bottom: 1;
+        text-style: bold;
+        content-align: center middle;
+    }
+    #range-endpoint {
+        height: 1;
+        color: $secondary;
+        content-align: center middle;
+    }
+    #range-month {
+        height: 1;
+        text-style: bold;
+        content-align: center middle;
+    }
+    #range-calendar {
+        height: 7;
+        content-align: center middle;
+    }
+    #range-help {
+        height: 4;
+        margin-top: 1;
+        color: $secondary;
+        content-align: center middle;
+    }
+    """
+
+    def __init__(self, start_date: date | None, end_date: date | None):
+        super().__init__()
+        self.start_date = start_date
+        self.end_date = end_date
+        self.active_endpoint = "start"
+        self.selected_date = start_date or end_date or date.today()
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="range-dialog"):
+            yield Static("", id="range-heading", markup=False)
+            yield Static("", id="range-endpoint", markup=False)
+            yield Static("", id="range-month", markup=False)
+            yield Static("", id="range-calendar", markup=False)
+            yield Static(
+                "h/l day  k/j week  H/L month\n"
+                "Tab switch / clear endpoint  ·  c clear range\n"
+                "S today  ·  Enter set endpoint / finish  ·  Esc cancel",
+                id="range-help",
+                markup=False,
+            )
+
+    def on_mount(self) -> None:
+        self.refresh_calendar()
+
+    def refresh_calendar(self) -> None:
+        start_label = (
+            f"{self.start_date.day} "
+            f"{MONTH_ABBREVIATIONS[self.start_date.month - 1]}"
+            if self.start_date is not None
+            else "—"
+        )
+        end_label = (
+            f"{self.end_date.day} "
+            f"{MONTH_ABBREVIATIONS[self.end_date.month - 1]}"
+            if self.end_date is not None
+            else "—"
+        )
+        self.query_one("#range-heading", Static).update(
+            f"{start_label} - {end_label}"
+        )
+        self.query_one("#range-endpoint", Static).update(
+            f"Selecting {self.active_endpoint} date"
+        )
+        self.query_one("#range-month", Static).update(
+            f"{MONTH_ABBREVIATIONS[self.selected_date.month - 1]} "
+            f"{self.selected_date.year}"
+        )
+
+        calendar_text = Text("Mo Tu We Th Fr Sa Su\n")
+        weeks = calendar.monthcalendar(
+            self.selected_date.year, self.selected_date.month
+        )
+        today = date.today()
+        for week_index, week in enumerate(weeks):
+            for day_number in week:
+                if day_number == 0:
+                    calendar_text.append("   ")
+                    continue
+                current = date(
+                    self.selected_date.year, self.selected_date.month, day_number
+                )
+                style = None
+                if (
+                    self.start_date is not None
+                    and self.end_date is not None
+                    and self.start_date <= current <= self.end_date
+                ) or current == today:
+                    style = "underline"
+                if current in (self.start_date, self.end_date):
+                    style = "bold"
+                if current == self.selected_date:
+                    style = "bold reverse"
+                calendar_text.append(f"{day_number:2} ", style=style)
+            if week_index < len(weeks) - 1:
+                calendar_text.append("\n")
+        self.query_one("#range-calendar", Static).update(calendar_text)
+
+    def _change_month(self, amount: int) -> None:
+        month_index = (
+            self.selected_date.year * 12 + self.selected_date.month - 1 + amount
+        )
+        year, zero_based_month = divmod(month_index, 12)
+        month = zero_based_month + 1
+        day_number = min(self.selected_date.day, calendar.monthrange(year, month)[1])
+        self.selected_date = date(year, month, day_number)
+        self.refresh_calendar()
+
+    def action_previous_day(self) -> None:
+        self.selected_date -= timedelta(days=1)
+        self.refresh_calendar()
+
+    def action_next_day(self) -> None:
+        self.selected_date += timedelta(days=1)
+        self.refresh_calendar()
+
+    def action_previous_week(self) -> None:
+        self.selected_date -= timedelta(days=7)
+        self.refresh_calendar()
+
+    def action_next_week(self) -> None:
+        self.selected_date += timedelta(days=7)
+        self.refresh_calendar()
+
+    def action_previous_month(self) -> None:
+        self._change_month(-1)
+
+    def action_next_month(self) -> None:
+        self._change_month(1)
+
+    def action_today(self) -> None:
+        self.selected_date = date.today()
+        self.refresh_calendar()
+
+    def action_switch_endpoint(self) -> None:
+        self.active_endpoint = "end" if self.active_endpoint == "start" else "start"
+        if self.active_endpoint == "start":
+            if self.start_date is not None:
+                self.selected_date = self.start_date
+            self.start_date = None
+        else:
+            if self.end_date is not None:
+                self.selected_date = self.end_date
+            self.end_date = None
+        self.refresh_calendar()
+
+    def action_choose_date(self) -> None:
+        if self.active_endpoint == "start":
+            self.start_date = self.selected_date
+        else:
+            self.end_date = self.selected_date
+
+        if self.start_date is not None and self.end_date is not None:
+            start_date, end_date = sorted((self.start_date, self.end_date))
+            self.dismiss((start_date.isoformat(), end_date.isoformat()))
+            return
+
+        self.active_endpoint = "start" if self.start_date is None else "end"
+        self.refresh_calendar()
+
+    def action_clear_range(self) -> None:
+        self.start_date = None
+        self.end_date = None
+        self.active_endpoint = "start"
+        self.refresh_calendar()
 
     def action_cancel(self) -> None:
         self.dismiss(None)
@@ -1900,10 +2092,17 @@ class FormDialog(ModalScreen[list[str] | None]):
     }
     """
 
-    def __init__(self, title: str, fields: list[tuple[str, str, bool]]):
+    def __init__(
+        self,
+        title: str,
+        fields: list[tuple[str, str, bool]],
+        *,
+        date_fields: set[int] | None = None,
+    ):
         super().__init__()
         self.title_text = title
         self.fields = fields
+        self.date_fields = date_fields or set()
 
     def compose(self) -> ComposeResult:
         with Vertical(id="dialog"):
@@ -1915,9 +2114,21 @@ class FormDialog(ModalScreen[list[str] | None]):
                         value, id=f"field-{index}", classes="field-text-area"
                     )
                 else:
-                    yield Input(value, id=f"field-{index}", classes="field-input")
+                    yield Input(
+                        value,
+                        placeholder=(
+                            "YYYY-MM-DD" if index in self.date_fields else ""
+                        ),
+                        id=f"field-{index}",
+                        classes="field-input",
+                    )
             yield Static(
-                "Tab: next field  ·  Ctrl+S: save  ·  Esc: cancel",
+                (
+                    "Tab: next field  ·  Enter on date: calendar  ·  "
+                    "Ctrl+S: save  ·  Esc: cancel"
+                    if self.date_fields
+                    else "Tab: next field  ·  Ctrl+S: save  ·  Esc: cancel"
+                ),
                 id="instructions",
             )
 
@@ -1932,6 +2143,40 @@ class FormDialog(ModalScreen[list[str] | None]):
             else:
                 values.append(self.query_one(f"#field-{index}", Input).value)
         self.dismiss(values)
+
+    def action_edit_date_field(self) -> None:
+        focused = self.focused
+        if not isinstance(focused, Input) or not focused.id:
+            return
+        try:
+            field_index = int(focused.id.removeprefix("field-"))
+        except ValueError:
+            return
+        if field_index not in self.date_fields:
+            return
+        self.app.push_screen(
+            DatePickerDialog(focused.value or date.today().isoformat()),
+            lambda selected_date: self._set_date_field(field_index, selected_date),
+        )
+
+    def _set_date_field(self, field_index: int, selected_date: str | None) -> None:
+        if selected_date is None:
+            return
+        self.query_one(f"#field-{field_index}", Input).value = selected_date
+
+    @on(Input.Submitted)
+    def _open_date_field_calendar(self, event: Input.Submitted) -> None:
+        input_widget = event.input
+        if not input_widget.id:
+            return
+        try:
+            field_index = int(input_widget.id.removeprefix("field-"))
+        except ValueError:
+            return
+        if field_index not in self.date_fields:
+            return
+        event.stop()
+        self.action_edit_date_field()
 
     def action_cancel(self) -> None:
         self.dismiss(None)

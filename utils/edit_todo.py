@@ -1,5 +1,6 @@
 import json
 from collections.abc import Callable
+from datetime import date
 from pathlib import Path
 
 
@@ -10,6 +11,7 @@ def edit_todo(
     editTitle: str | None = None,
     editDetails: str | None = None,
     on_error: Callable[[str], None] | None = None,
+    editDate: str | None = None,
 ) -> bool | None:
     try:
         with open(path_to_json, "r") as file:
@@ -36,6 +38,21 @@ def edit_todo(
                         todo["details"] = None
                     else:
                         todo["details"] = editDetails
+                    if editDate is not None:
+                        if editDate:
+                            try:
+                                parsed_date = date.fromisoformat(editDate)
+                            except (TypeError, ValueError):
+                                if on_error:
+                                    on_error("Date must use YYYY-MM-DD")
+                                return False
+                            if parsed_date.isoformat() != editDate:
+                                if on_error:
+                                    on_error("Date must use YYYY-MM-DD")
+                                return False
+                            todo["date"] = editDate
+                        else:
+                            todo.pop("date", None)
 
     if not is_category_found:
         if on_error:
