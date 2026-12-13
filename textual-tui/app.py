@@ -652,7 +652,8 @@ class TodoApp(App[None]):
         )
 
     def _set_message(self, message: str) -> None:
-        self.message = message
+        level = self._status_level(message)
+        self.message = message if level in {"error", "warning"} else ""
         if self.is_mounted:
             self._update_status()
 
@@ -663,8 +664,9 @@ class TodoApp(App[None]):
         for name in ("error", "warning", "success", "info"):
             status.set_class(level == name, name)
 
-    def _status_level(self) -> str:
-        message = self.message
+    def _status_level(self, message: str | None = None) -> str:
+        if message is None:
+            message = self.message
         if not message:
             return "info"
 
@@ -683,6 +685,7 @@ class TodoApp(App[None]):
                 "category name cannot",
                 "enter a whole number",
                 "choose a valid date",
+                "position must be",
             )
         ):
             return "warning"
