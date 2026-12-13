@@ -69,6 +69,16 @@ def _todo_priority(todo: dict[str, Any]) -> int:
     return priority if priority in range(1, 5) else 1
 
 
+def _truncate_cells(value: str, width: int) -> str:
+    if width <= 0:
+        return ""
+    if cell_len(value) <= width:
+        return value
+    while value and cell_len(value + "…") > width:
+        value = value[:-1]
+    return f"{value}…"
+
+
 class CategoryWrapLayout(Layout):
     """Place category tabs in a natural left-to-right flow that wraps by row."""
 
@@ -404,8 +414,10 @@ class TodoApp(App[None]):
                     matching.append((category_name, todo))
         return sorted(
             matching,
-            key=lambda item: _todo_priority(item[1]),
-            reverse=True,
+            key=lambda item: (
+                date.fromisoformat(item[1].get("date", "")),
+                -_todo_priority(item[1]),
+            ),
         )
 
     def _load_data(self) -> None:
@@ -464,7 +476,7 @@ class TodoApp(App[None]):
         if self.date_filter_mode:
             section_header.update(self._format_date_range())
 
-        rendered = Text()
+        rendered = Text(no_wrap=self.date_filter_mode)
         if self.date_filter_mode:
             self._render_date_filtered_todos(rendered)
         elif not self.current_todos:
@@ -583,8 +595,11 @@ class TodoApp(App[None]):
             return
 
         line_width = self.query_one("#todo-lines", Static).size.width
+        theme = self.get_theme(self.theme)
+        category_color = theme.secondary if theme is not None else "#b4befe"
         for index, (category_name, todo) in enumerate(todos):
-            title = f"{category_name}: {todo.get('title', '')}".replace("\n", " ")
+            category_label = f"{category_name}: "
+            todo_title = str(todo.get("title", "")).replace("\n", " ")
             prefix = f"{index + 1}. "
             selected_date = date.fromisoformat(todo["date"])
             date_label = (
@@ -598,12 +613,17 @@ class TodoApp(App[None]):
                 0,
                 line_width - cell_len(prefix) - suffix_width - 1,
             )
-            if cell_len(title) > title_width:
-                while title and cell_len(title + "…") > title_width:
-                    title = title[:-1]
-                title = f"{title}…" if title_width else ""
+            if cell_len(category_label) >= title_width:
+                displayed_category = _truncate_cells(category_label, title_width)
+                displayed_title = ""
+            else:
+                displayed_category = category_label
+                remaining_title_width = title_width - cell_len(category_label)
+                displayed_title = _truncate_cells(todo_title, remaining_title_width)
 
-            line = Text(f"{prefix}{title}")
+            line = Text(prefix)
+            line.append(displayed_category, style=category_color)
+            line.append(displayed_title)
             gap = max(1, line_width - cell_len(line.plain) - suffix_width)
             line.append(" " * gap)
             line.append(date_label, style="dim")
