@@ -39,15 +39,6 @@ clears the whole range and starts over at the start date. Press `Enter` to
 choose each endpoint; after both are set, the filter updates. `Esc` cancels the
 calendar or returns from the filter page. Use `j`/`k` to scroll through results.
 
-Press `Ctrl+J` from normal to-do mode to open the date-specific to-do list in
-`data/todo-on-day-x.json`. Its selected date is stored as `YYYY-MM-DD` and
-displayed without the year. In normal day mode, `e` opens a keyboard-operated
-calendar: `h`/`l` move by a day, `k`/`j` by a week, and `H`/`L` by a month.
-`S` selects today, `Enter` chooses the highlighted date, and `Esc` cancels.
-Press `i` to select items, then use `a`, `v`, `d`, `e`, or `r` to add, view,
-delete, edit, or reorder them. `Esc` returns to normal mode, then back to the
-category to-dos.
-
 In form modals, use `Tab` to move between fields and `Ctrl+S` to save. Details
 support multiple lines; titles are single-line. `Esc` cancels a modal.
 

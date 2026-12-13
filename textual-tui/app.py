@@ -30,9 +30,6 @@ from rich.text import Text
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
-DAY_TODO_UTILS = PROJECT_ROOT / "utils" / "todo-on-day-x"
-if str(DAY_TODO_UTILS) not in sys.path:
-    sys.path.insert(0, str(DAY_TODO_UTILS))
 
 from utils.add_todo import add_todo
 from utils.add_category import add_category
@@ -42,14 +39,6 @@ from utils.edit_todo import edit_todo
 from utils.rearrange_categories import rearrange_categories
 from utils.rearrange_todos import rearrange_todos
 from utils.todo_priority import update_todo_priority
-from todo_on_day_x import (
-    add_day_todo,
-    delete_day_todo,
-    edit_day_todo,
-    load_day_todos,
-    rearrange_day_todo,
-    set_day_date,
-)
 
 MONTH_ABBREVIATIONS = (
     "Jan",
@@ -300,7 +289,6 @@ class TodoApp(App[None]):
     BINDINGS = [
         *_category_bindings(),
         Binding("0", "enter_date_filter", "Date filter"),
-        Binding("ctrl+j", "enter_day_todos", "To-dos for a day"),
         Binding("i", "enter_select", "Select / insert mode"),
         Binding("enter", "enter_select", show=False),
         Binding("escape", "back", "Back / quit"),
@@ -366,7 +354,6 @@ class TodoApp(App[None]):
         self.path = (
             Path(path) if path is not None else Path.cwd() / "data" / "to-do-test.json"
         )
-        self.day_todos_path = PROJECT_ROOT / "data" / "todo-on-day-x.json"
         self.categories: list[dict[str, Any]] = []
         self.category_index = 0
         self.todo_index = 0
@@ -375,10 +362,6 @@ class TodoApp(App[None]):
         self.date_filter_start = today - timedelta(days=today.weekday())
         self.date_filter_end = self.date_filter_start + timedelta(days=6)
         self.date_filter_mode = False
-        self.day_todos_mode = False
-        self.day_select_mode = False
-        self.day_todo_index = 0
-        self.day_data: dict[str, Any] = {"date": date.today().isoformat(), "toDos": []}
         self.message = ""
         self._load_data()
 
@@ -425,17 +408,6 @@ class TodoApp(App[None]):
             reverse=True,
         )
 
-    @property
-    def current_day_todos(self) -> list[dict[str, Any]]:
-        todos = self.day_data.get("toDos", [])
-        return todos if isinstance(todos, list) else []
-
-    @property
-    def current_day_todo(self) -> dict[str, Any] | None:
-        if 0 <= self.day_todo_index < len(self.current_day_todos):
-            return self.current_day_todos[self.day_todo_index]
-        return None
-
     def _load_data(self) -> None:
         try:
             with self.path.open(encoding="utf-8") as file:
@@ -476,43 +448,25 @@ class TodoApp(App[None]):
         category = self.current_category
         if self.date_filter_mode:
             heading = "To-dos by date"
-        elif self.day_todos_mode:
-            heading = "To-do on day x"
         else:
             heading = category.get("categoryName", "Todos") if category else "Todos"
         self.query_one("#todo-heading", Static).update(Text(str(heading)))
         if self.date_filter_mode:
             mode_label = "FILTER"
-        elif self.day_todos_mode:
-            mode_label = "SELECT" if self.day_select_mode else "NORMAL"
         else:
             mode_label = "SELECT" if self.select_mode else "NORMAL"
         self.query_one("#mode", Static).update(mode_label)
         self._update_status()
-        section_mode = self.date_filter_mode or self.day_todos_mode
+        section_mode = self.date_filter_mode
         self.query_one("#categories").set_class(section_mode, "hidden")
         section_header = self.query_one("#section-header", Static)
         section_header.set_class(section_mode, "visible")
         if self.date_filter_mode:
             section_header.update(self._format_date_range())
-        elif self.day_todos_mode:
-            section_header.update(self._format_day_date())
 
         rendered = Text()
         if self.date_filter_mode:
             self._render_date_filtered_todos(rendered)
-        elif self.day_todos_mode:
-            if not self.current_day_todos:
-                rendered.append("Nothing to do", style="dim")
-            else:
-                for index, todo in enumerate(self.current_day_todos):
-                    title = str(todo.get("title", "")).replace("\n", " ")
-                    line = Text(f"{index + 1}. {title}")
-                    if self.day_select_mode and index == self.day_todo_index:
-                        line.stylize("bold reverse")
-                    rendered.append(line)
-                    if index < len(self.current_day_todos) - 1:
-                        rendered.append("\n")
         elif not self.current_todos:
             if category:
                 rendered.append("No to-dos in this category.", style="dim")
@@ -590,24 +544,6 @@ class TodoApp(App[None]):
                 ("j/k", "scroll"),
                 ("Esc", "back to to-dos"),
             ]
-        elif self.day_todos_mode:
-            help_items = (
-                [
-                    ("j/k", "move"),
-                    ("a", "add"),
-                    ("v", "view"),
-                    ("d", "delete"),
-                    ("e", "edit"),
-                    ("r", "reorder"),
-                    ("Esc", "back"),
-                ]
-                if self.day_select_mode
-                else [
-                    ("e", "choose date"),
-                    ("i", "select"),
-                    ("Esc", "back to to-dos"),
-                ]
-            )
         elif self.select_mode:
             help_items = [
                 ("j/k", "move"),
@@ -630,7 +566,6 @@ class TodoApp(App[None]):
                 ("r", "reorder categories"),
                 ("i", "select"),
                 ("0", "date filter"),
-                ("Ctrl+J", "day to-dos"),
                 ("Esc", "quit"),
             ]
         help_text = Text()
@@ -686,13 +621,6 @@ class TodoApp(App[None]):
             f"{self.date_filter_end.day} {end_month}"
         )
 
-    def _format_day_date(self) -> str:
-        try:
-            selected = date.fromisoformat(self.day_data["date"])
-        except (KeyError, TypeError, ValueError):
-            return "Choose a date"
-        return f"{selected.day} {MONTH_ABBREVIATIONS[selected.month - 1]}"
-
     def _set_message(self, message: str) -> None:
         self.message = message
         if self.is_mounted:
@@ -736,27 +664,15 @@ class TodoApp(App[None]):
         self._set_message(f"Error: {message}")
 
     def action_enter_date_filter(self) -> None:
-        if self.select_mode or self.date_filter_mode or self.day_todos_mode:
+        if self.select_mode or self.date_filter_mode:
             return
         self.date_filter_mode = True
         self._set_message("")
         self.refresh_view()
 
-    def action_enter_day_todos(self) -> None:
-        if self.select_mode or self.date_filter_mode or self.day_todos_mode:
-            return
-        self.day_todos_mode = True
-        self.day_select_mode = False
-        self.day_data = load_day_todos(self.day_todos_path, self._report_error)
-        self.day_todo_index = min(
-            self.day_todo_index, max(0, len(self.current_day_todos) - 1)
-        )
-        self.refresh_view()
-
     def action_select_category(self, index: int) -> None:
         if (
             not self.date_filter_mode
-            and not self.day_todos_mode
             and not self.select_mode
             and 0 <= index < len(self.categories)
         ):
@@ -767,14 +683,6 @@ class TodoApp(App[None]):
 
     def action_enter_select(self) -> None:
         if self.date_filter_mode:
-            return
-        if self.day_todos_mode:
-            self.day_select_mode = True
-            self.day_todo_index = min(
-                self.day_todo_index, max(0, len(self.current_day_todos) - 1)
-            )
-            self._set_message("Select a to-do")
-            self.refresh_view()
             return
         if self.current_category:
             self.select_mode = True
@@ -788,15 +696,6 @@ class TodoApp(App[None]):
             self._set_message("Back to to-dos")
             self.refresh_view()
             return
-        if self.day_todos_mode:
-            if self.day_select_mode:
-                self.day_select_mode = False
-                self._set_message("Normal mode")
-            else:
-                self.day_todos_mode = False
-                self._set_message("Back to to-dos")
-            self.refresh_view()
-            return
         if self.select_mode:
             self.select_mode = False
             self._set_message("Normal mode")
@@ -808,12 +707,6 @@ class TodoApp(App[None]):
         if self.date_filter_mode:
             self.query_one("#todo-scroll", VerticalScroll).scroll_down(animate=False)
             return
-        if self.day_todos_mode and self.day_select_mode and self.current_day_todos:
-            self.day_todo_index = min(
-                len(self.current_day_todos) - 1, self.day_todo_index + 1
-            )
-            self.refresh_view()
-            return
         if self.select_mode and self.current_todos:
             self.todo_index = min(len(self.current_todos) - 1, self.todo_index + 1)
             self.refresh_view()
@@ -821,10 +714,6 @@ class TodoApp(App[None]):
     def action_move_up(self) -> None:
         if self.date_filter_mode:
             self.query_one("#todo-scroll", VerticalScroll).scroll_up(animate=False)
-            return
-        if self.day_todos_mode and self.day_select_mode and self.current_day_todos:
-            self.day_todo_index = max(0, self.day_todo_index - 1)
-            self.refresh_view()
             return
         if self.select_mode and self.current_todos:
             self.todo_index = max(0, self.todo_index - 1)
@@ -834,7 +723,7 @@ class TodoApp(App[None]):
         if self.date_filter_mode:
             self.action_move_down()
             return
-        if not self.day_todos_mode and not self.select_mode:
+        if not self.select_mode:
             if self.categories:
                 self.category_index = (self.category_index - 1) % len(self.categories)
                 self.todo_index = 0
@@ -847,7 +736,7 @@ class TodoApp(App[None]):
         if self.date_filter_mode:
             self.action_move_up()
             return
-        if not self.day_todos_mode and not self.select_mode:
+        if not self.select_mode:
             if self.categories:
                 self.category_index = (self.category_index + 1) % len(self.categories)
                 self.todo_index = 0
@@ -863,7 +752,7 @@ class TodoApp(App[None]):
         self._change_todo_priority(1)
 
     def _change_todo_priority(self, amount: int) -> None:
-        if self.date_filter_mode or self.day_todos_mode or not self.select_mode:
+        if self.date_filter_mode or not self.select_mode:
             return
         todo, category = self.current_todo, self.current_category
         if not todo or not category:
@@ -901,17 +790,6 @@ class TodoApp(App[None]):
 
     def action_add_todo(self) -> None:
         if self.date_filter_mode:
-            return
-        if self.day_todos_mode:
-            if not self.day_select_mode:
-                return
-            self.push_screen(
-                FormDialog(
-                    "Add a to-do for this date",
-                    [("Title", "", False), ("Details", "", True)],
-                ),
-                self._added_day_todo,
-            )
             return
         if not self.select_mode:
             if len(self.categories) >= 9:
@@ -990,19 +868,6 @@ class TodoApp(App[None]):
             self._set_message("Add failed")
 
     def action_view_todo(self) -> None:
-        if self.day_todos_mode:
-            todo = self.current_day_todo
-            if not self.day_select_mode or not todo:
-                return
-            self.push_screen(
-                InfoDialog(
-                    str(todo.get("title", "")),
-                    "",
-                    body=str(todo.get("details") or "(No details)"),
-                    confirm_label="Close",
-                )
-            )
-            return
         todo = self.current_todo
         if self.date_filter_mode or not self.select_mode or not todo:
             return
@@ -1012,20 +877,6 @@ class TodoApp(App[None]):
 
     def action_delete_todo(self) -> None:
         if self.date_filter_mode:
-            return
-        if self.day_todos_mode:
-            todo = self.current_day_todo
-            if not self.day_select_mode or not todo:
-                return
-            self.push_screen(
-                InfoDialog(
-                    f"Delete {todo.get('title', 'to-do')}?",
-                    "Are you sure you want to delete this to-do?",
-                    confirm_label="Delete",
-                    destructive=True,
-                ),
-                lambda confirmed: self._deleted_day_todo(confirmed, todo),
-            )
             return
         if not self.select_mode:
             category = self.current_category
@@ -1062,13 +913,13 @@ class TodoApp(App[None]):
     def action_date_or_delete(self) -> None:
         if self.date_filter_mode:
             return
-        if self.select_mode and not self.day_todos_mode:
+        if self.select_mode:
             self.action_edit_todo_date()
             return
         self.action_delete_todo()
 
     def action_delete_selected_todo(self) -> None:
-        if not self.date_filter_mode and (self.day_todos_mode or self.select_mode):
+        if not self.date_filter_mode and self.select_mode:
             self.action_delete_todo()
 
     def _deleted_category(
@@ -1101,7 +952,7 @@ class TodoApp(App[None]):
             self._set_message(self.message or "Delete failed")
 
     def action_move_todo(self) -> None:
-        if self.date_filter_mode or self.day_todos_mode or not self.select_mode:
+        if self.date_filter_mode or not self.select_mode:
             return
         todo, source_category = self.current_todo, self.current_category
         if not todo or not source_category:
@@ -1178,29 +1029,6 @@ class TodoApp(App[None]):
                 self._changed_date_filter,
             )
             return
-        if self.day_todos_mode:
-            if not self.day_select_mode:
-                self.push_screen(
-                    DatePickerDialog(
-                        self.day_data.get("date", date.today().isoformat())
-                    ),
-                    self._edited_day_date,
-                )
-                return
-            todo = self.current_day_todo
-            if not todo:
-                return
-            self.push_screen(
-                FormDialog(
-                    "Edit to-do",
-                    [
-                        ("Title", str(todo.get("title", "")), False),
-                        ("Details", str(todo.get("details") or ""), True),
-                    ],
-                ),
-                lambda values: self._edited_day_todo(values, todo),
-            )
-            return
         todo = self.current_todo
         if not self.select_mode or not todo:
             return
@@ -1217,7 +1045,7 @@ class TodoApp(App[None]):
 
     def action_edit_todo_date(self) -> None:
         todo, category = self.current_todo, self.current_category
-        if self.date_filter_mode or self.day_todos_mode or not self.select_mode:
+        if self.date_filter_mode or not self.select_mode:
             return
         if not todo or not category:
             return
@@ -1280,24 +1108,6 @@ class TodoApp(App[None]):
     def action_rearrange_todo(self) -> None:
         if self.date_filter_mode:
             return
-        if self.day_todos_mode:
-            todo = self.current_day_todo
-            if not self.day_select_mode or not todo:
-                return
-            self.push_screen(
-                FormDialog(
-                    "Reorder to-do",
-                    [
-                        (
-                            f"Position (1-{len(self.current_day_todos)})",
-                            str(self.day_todo_index + 1),
-                            False,
-                        )
-                    ],
-                ),
-                lambda values: self._rearranged_day_todo(values, todo),
-            )
-            return
         if not self.select_mode:
             category = self.current_category
             if not category:
@@ -1345,7 +1155,7 @@ class TodoApp(App[None]):
         self._move_todo_within_priority(-1)
 
     def _move_todo_within_priority(self, amount: int) -> None:
-        if self.date_filter_mode or self.day_todos_mode or not self.select_mode:
+        if self.date_filter_mode or not self.select_mode:
             return
         todo = self.current_todo
         if not todo:
@@ -1436,82 +1246,6 @@ class TodoApp(App[None]):
         self.date_filter_end = date.fromisoformat(selected_range[1])
         self._set_message("Date range updated")
         self.refresh_view()
-
-    def _added_day_todo(self, values: list[str] | None) -> None:
-        if values is None:
-            return
-        self.message = ""
-        if add_day_todo(self.day_todos_path, values[0], values[1], self._report_error):
-            self.day_data = load_day_todos(self.day_todos_path, self._report_error)
-            self.day_todo_index = max(0, len(self.current_day_todos) - 1)
-            self._set_message("To-do added")
-        else:
-            self._set_message(self.message or "Add failed")
-        self.refresh_view()
-
-    def _deleted_day_todo(self, confirmed: bool | None, todo: dict[str, Any]) -> None:
-        if not confirmed:
-            return
-        self.message = ""
-        if delete_day_todo(self.day_todos_path, todo["id"], self._report_error):
-            self.day_data = load_day_todos(self.day_todos_path, self._report_error)
-            self.day_todo_index = min(
-                self.day_todo_index, max(0, len(self.current_day_todos) - 1)
-            )
-            self._set_message("To-do deleted")
-        else:
-            self._set_message(self.message or "Delete failed")
-        self.refresh_view()
-
-    def _edited_day_todo(self, values: list[str] | None, todo: dict[str, Any]) -> None:
-        if values is None:
-            return
-        self.message = ""
-        if edit_day_todo(
-            self.day_todos_path,
-            todo["id"],
-            values[0],
-            values[1],
-            self._report_error,
-        ):
-            self.day_data = load_day_todos(self.day_todos_path, self._report_error)
-            self._set_message("To-do saved")
-        else:
-            self._set_message(self.message or "Edit failed")
-        self.refresh_view()
-
-    def _rearranged_day_todo(
-        self, values: list[str] | None, todo: dict[str, Any]
-    ) -> None:
-        if values is None:
-            return
-        try:
-            place = int(values[0])
-        except ValueError:
-            self._set_message("Enter a whole number")
-            return
-        self.message = ""
-        if rearrange_day_todo(
-            self.day_todos_path, todo["id"], place, self._report_error
-        ):
-            self.day_data = load_day_todos(self.day_todos_path, self._report_error)
-            self.day_todo_index = place - 1
-            self._set_message("To-do moved")
-        else:
-            self._set_message(self.message or "Reorder failed")
-        self.refresh_view()
-
-    def _edited_day_date(self, selected_date: str | None) -> None:
-        if selected_date is None:
-            return
-        self.message = ""
-        if set_day_date(self.day_todos_path, selected_date, self._report_error):
-            self.day_data = load_day_todos(self.day_todos_path, self._report_error)
-            self._set_message("Date saved")
-        else:
-            self._set_message(self.message or "Date was not saved")
-        self.refresh_view()
-
 
 class CategoryPickerDialog(ModalScreen[int | None]):
     """Keyboard-operated picker for choosing a destination category."""
