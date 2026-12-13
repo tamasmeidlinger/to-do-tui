@@ -22,6 +22,7 @@ from textual.screen import ModalScreen
 from textual.theme import Theme
 from textual.widgets import Input, Label, Static, TextArea
 from textual.widget import Widget
+from rich.cells import cell_len
 from rich.text import Text
 
 # This folder has a hyphen in its name and is run directly from the project root.
@@ -43,6 +44,7 @@ from utils.delete_todo import delete_todo
 from utils.edit_todo import edit_todo
 from utils.rearrange_categories import rearrange_categories
 from utils.rearrange_todos import rearrange_todos
+from utils.todo_priority import update_todo_priority
 from weekly_tasks import (
     add_weekly_task,
     delete_weekly_task,
@@ -74,6 +76,19 @@ MONTH_ABBREVIATIONS = (
     "Nov",
     "Dec",
 )
+PRIORITY_COLORS = {
+    1: "#FFD166",
+    2: "#FFB86B",
+    3: "#FF965E",
+    4: "#FF6B6B",
+}
+
+
+def _todo_priority(todo: dict[str, Any]) -> int:
+    priority = todo.get("priority", 1)
+    if isinstance(priority, bool) or not isinstance(priority, int):
+        return 1
+    return priority if priority in range(1, 5) else 1
 
 
 class CategoryWrapLayout(Layout):
@@ -302,8 +317,10 @@ class TodoApp(App[None]):
         Binding("escape", "back", "Back / quit"),
         Binding("q", "back", show=False),
         Binding("j", "previous_category", show=False),
+        Binding("J", "move_todo_down", show=False),
         Binding("down", "move_down", show=False),
         Binding("k", "next_category", show=False),
+        Binding("K", "move_todo_up", show=False),
         Binding("up", "move_up", show=False),
         Binding("a", "add_todo", "Add", show=False),
         Binding("v", "view_todo", "View", show=False),
@@ -311,6 +328,8 @@ class TodoApp(App[None]):
         Binding("e", "edit_todo", "Edit", show=False),
         Binding("r", "rearrange_todo", "Reorder", show=False),
         Binding("m", "move_todo", "Move to category", show=False),
+        Binding("-", "decrease_priority", "Lower priority", show=False),
+        Binding("+", "increase_priority", "Raise priority", show=False),
         Binding("space", "toggle_weekly_task", "Toggle done", show=False),
     ]
 
@@ -389,7 +408,9 @@ class TodoApp(App[None]):
     def current_todos(self) -> list[dict[str, Any]]:
         category = self.current_category
         todos = category.get("toDos", []) if category else []
-        return todos if isinstance(todos, list) else []
+        if not isinstance(todos, list):
+            return []
+        return sorted(todos, key=_todo_priority, reverse=True)
 
     @property
     def current_todo(self) -> dict[str, Any] | None:
@@ -451,7 +472,7 @@ class TodoApp(App[None]):
             yield Static("", id="help")
 
     def on_mount(self) -> None:
-        self.refresh_view()
+        self.call_after_refresh(self.refresh_view)
 
     def refresh_view(self) -> None:
         if not self.is_mounted:
@@ -512,9 +533,36 @@ class TodoApp(App[None]):
             if category:
                 rendered.append("No to-dos in this category.", style="dim")
         else:
+            line_width = self.query_one("#todo-lines", Static).size.width
             for index, todo in enumerate(self.current_todos):
                 title = str(todo.get("title", "")).replace("\n", " ")
-                line = Text(f"{index + 1}. {title}")
+                prefix = f"{index + 1}. "
+                priority = todo.get("priority", 1)
+                if (
+                    isinstance(priority, bool)
+                    or not isinstance(priority, int)
+                    or priority not in range(1, 5)
+                ):
+                    priority = 1
+                priority_label = f"!{priority}"
+                title_width = max(
+                    0,
+                    line_width
+                    - cell_len(prefix)
+                    - cell_len(priority_label)
+                    - 1,
+                )
+                if cell_len(title) > title_width:
+                    while title and cell_len(title + "…") > title_width:
+                        title = title[:-1]
+                    title = f"{title}…" if title_width else ""
+                line = Text(f"{prefix}{title}")
+                gap = max(
+                    1,
+                    line_width - cell_len(line.plain) - cell_len(priority_label),
+                )
+                line.append(" " * gap)
+                line.append(priority_label, style=PRIORITY_COLORS[priority])
                 if self.select_mode and index == self.todo_index:
                     line.stylize("bold reverse")
                 rendered.append(line)
@@ -569,11 +617,12 @@ class TodoApp(App[None]):
         elif self.select_mode:
             help_items = [
                 ("j/k", "move"),
+                ("J/K", "reorder within priority"),
+                ("-/+", "lower/raise priority"),
                 ("a", "add"),
                 ("v", "view"),
                 ("d", "delete"),
                 ("e", "edit"),
-                ("r", "reorder"),
                 ("m", "move category"),
                 ("Esc", "back"),
             ]
@@ -783,6 +832,49 @@ class TodoApp(App[None]):
             return
         self.action_move_up()
 
+    def action_decrease_priority(self) -> None:
+        self._change_todo_priority(-1)
+
+    def action_increase_priority(self) -> None:
+        self._change_todo_priority(1)
+
+    def _change_todo_priority(self, amount: int) -> None:
+        if self.weekly_mode or self.day_todos_mode or not self.select_mode:
+            return
+        todo, category = self.current_todo, self.current_category
+        if not todo or not category:
+            return
+
+        current = todo.get("priority", 1)
+        if (
+            isinstance(current, bool)
+            or not isinstance(current, int)
+            or current not in range(1, 5)
+        ):
+            current = 1
+        updated = max(1, min(4, current + amount))
+        if updated == current:
+            return
+
+        self.message = ""
+        if update_todo_priority(
+            category["id"], self.path, todo["id"], updated, self._report_error
+        ):
+            selected_id = todo["id"]
+            self._load_data()
+            self.todo_index = next(
+                (
+                    index
+                    for index, item in enumerate(self.current_todos)
+                    if item.get("id") == selected_id
+                ),
+                0,
+            )
+            self._set_message("")
+        else:
+            self._set_message(self.message or "Priority update failed")
+        self.refresh_view()
+
     def action_add_todo(self) -> None:
         if self.weekly_mode:
             if not self.weekly_insert_mode:
@@ -851,7 +943,7 @@ class TodoApp(App[None]):
         if category and add_todo(
             category["id"],
             self.path,
-            {"title": title, "details": details or None},
+            {"title": title, "details": details or None, "priority": 1},
             self._report_error,
         ):
             self._load_data()
@@ -1173,22 +1265,6 @@ class TodoApp(App[None]):
                 self._rearranged_category,
             )
             return
-        todo = self.current_todo
-        if not todo:
-            return
-        self.push_screen(
-            FormDialog(
-                "Reorder to-do",
-                [
-                    (
-                        f"Position (1-{len(self.current_todos)})",
-                        str(self.todo_index + 1),
-                        False,
-                    )
-                ],
-            ),
-            lambda values: self._rearranged_todo(values, todo),
-        )
 
     def _rearranged_category(self, values: list[str] | None) -> None:
         if values is None:
@@ -1211,20 +1287,90 @@ class TodoApp(App[None]):
             self._set_message(self.message or "Reorder failed")
         self.refresh_view()
 
-    def _rearranged_todo(self, values: list[str] | None, todo: dict[str, Any]) -> None:
-        if values is None:
+    def action_move_todo_down(self) -> None:
+        self._move_todo_within_priority(1)
+
+    def action_move_todo_up(self) -> None:
+        self._move_todo_within_priority(-1)
+
+    def _move_todo_within_priority(self, amount: int) -> None:
+        if self.weekly_mode or self.day_todos_mode or not self.select_mode:
             return
-        try:
-            place = int(values[0])
-        except ValueError:
-            self._set_message("Enter a whole number")
+        todo = self.current_todo
+        if not todo:
             return
+        group = [
+            item
+            for item in self.current_todos
+            if _todo_priority(item) == _todo_priority(todo)
+        ]
+        position = next(
+            index + 1
+            for index, item in enumerate(group)
+            if item.get("id") == todo.get("id")
+        )
+        target = position + amount
+        if not 1 <= target <= len(group):
+            return
+        self._move_todo_to_priority_position(todo, target)
+
+    def _move_todo_to_priority_position(
+        self, todo: dict[str, Any], place: int
+    ) -> None:
         category = self.current_category
+        priority = _todo_priority(todo)
+        priority_group = [
+            item
+            for item in self.current_todos
+            if _todo_priority(item) == priority
+        ]
+        if place < 1 or place > len(priority_group):
+            self._set_message(f"Position must be between 1 and {len(priority_group)}")
+            return
+
+        raw_todos = category.get("toDos", []) if category else []
+        if not isinstance(raw_todos, list):
+            self._set_message("Could not read category to-dos")
+            return
+        remaining_todos = [
+            item for item in raw_todos if item.get("id") != todo["id"]
+        ]
+        remaining_group = [
+            item for item in remaining_todos if _todo_priority(item) == priority
+        ]
+        if place - 1 < len(remaining_group):
+            anchor = remaining_group[place - 1]
+            insertion_index = next(
+                index
+                for index, item in enumerate(remaining_todos)
+                if item.get("id") == anchor.get("id")
+            )
+        elif remaining_group:
+            last_peer_id = remaining_group[-1].get("id")
+            insertion_index = next(
+                index + 1
+                for index, item in enumerate(remaining_todos)
+                if item.get("id") == last_peer_id
+            )
+        else:
+            return
+
         if category and rearrange_todos(
-            category["id"], self.path, todo["id"], place, self._report_error
+            category["id"],
+            self.path,
+            todo["id"],
+            insertion_index + 1,
+            self._report_error,
         ):
             self._load_data()
-            self.todo_index = place - 1
+            self.todo_index = next(
+                (
+                    index
+                    for index, item in enumerate(self.current_todos)
+                    if item.get("id") == todo.get("id")
+                ),
+                0,
+            )
             self._set_message("To-do moved")
         else:
             self._set_message(self.message or "Reorder failed")
