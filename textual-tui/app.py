@@ -22,7 +22,10 @@ from textual.screen import ModalScreen
 from textual.theme import Theme
 from textual.widgets import Input, Label, Static, TextArea
 from textual.widget import Widget
+from rich import box
 from rich.cells import cell_len
+from rich.console import Group
+from rich.panel import Panel
 from rich.text import Text
 
 # This folder has a hyphen in its name and is run directly from the project root.
@@ -67,16 +70,6 @@ def _todo_priority(todo: dict[str, Any]) -> int:
     if isinstance(priority, bool) or not isinstance(priority, int):
         return 1
     return priority if priority in range(1, 5) else 1
-
-
-def _truncate_cells(value: str, width: int) -> str:
-    if width <= 0:
-        return ""
-    if cell_len(value) <= width:
-        return value
-    while value and cell_len(value + "…") > width:
-        value = value[:-1]
-    return f"{value}…"
 
 
 class CategoryWrapLayout(Layout):
@@ -476,9 +469,9 @@ class TodoApp(App[None]):
         if self.date_filter_mode:
             section_header.update(self._format_date_range())
 
-        rendered = Text(no_wrap=self.date_filter_mode)
+        rendered = Text()
         if self.date_filter_mode:
-            self._render_date_filtered_todos(rendered)
+            rendered = self._render_date_filtered_todos()
         elif not self.current_todos:
             if category:
                 rendered.append("No to-dos in this category.", style="dim")
@@ -588,50 +581,40 @@ class TodoApp(App[None]):
             help_text.append(f" {description}")
         self.query_one("#help", Static).update(help_text)
 
-    def _render_date_filtered_todos(self, rendered: Text) -> None:
+    def _render_date_filtered_todos(self) -> Group | Text:
         todos = self.date_filtered_todos
         if not todos:
-            rendered.append("No dated to-dos in this range.", style="dim")
-            return
+            return Text("No dated to-dos in this range.", style="dim")
 
-        line_width = self.query_one("#todo-lines", Static).size.width
         theme = self.get_theme(self.theme)
         category_color = theme.secondary if theme is not None else "#b4befe"
-        for index, (category_name, todo) in enumerate(todos):
-            category_label = f"{category_name}: "
+        border_color = theme.accent if theme is not None else "#84a8c6"
+        entries: list[Panel] = []
+        for category_name, todo in todos:
             todo_title = str(todo.get("title", "")).replace("\n", " ")
-            prefix = f"{index + 1}. "
             selected_date = date.fromisoformat(todo["date"])
             date_label = (
-                f"{selected_date.day} "
+                f"{selected_date.day}\u00a0"
                 f"{MONTH_ABBREVIATIONS[selected_date.month - 1]}"
             )
             priority = _todo_priority(todo)
             priority_label = f"!{priority}"
-            suffix_width = cell_len(date_label) + 1 + cell_len(priority_label)
-            title_width = max(
-                0,
-                line_width - cell_len(prefix) - suffix_width - 1,
+            entry = Text()
+            entry.append(f"{category_name}:\n", style=category_color)
+            entry.append(f"{todo_title}\n")
+            entry.append(date_label, style="dim")
+            entry.append("\u00a0")
+            entry.append(priority_label, style=PRIORITY_COLORS[priority])
+            entries.append(
+                Panel(
+                    entry,
+                    box=box.ROUNDED,
+                    border_style=border_color,
+                    padding=(0, 1),
+                    expand=True,
+                )
             )
-            if cell_len(category_label) >= title_width:
-                displayed_category = _truncate_cells(category_label, title_width)
-                displayed_title = ""
-            else:
-                displayed_category = category_label
-                remaining_title_width = title_width - cell_len(category_label)
-                displayed_title = _truncate_cells(todo_title, remaining_title_width)
-
-            line = Text(prefix)
-            line.append(displayed_category, style=category_color)
-            line.append(displayed_title)
-            gap = max(1, line_width - cell_len(line.plain) - suffix_width)
-            line.append(" " * gap)
-            line.append(date_label, style="dim")
-            line.append(" ")
-            line.append(priority_label, style=PRIORITY_COLORS[priority])
-            rendered.append(line)
-            if index < len(todos) - 1:
-                rendered.append("\n")
+        return Group(*entries)
 
     def _format_date_range(self) -> str:
         start_month = MONTH_ABBREVIATIONS[self.date_filter_start.month - 1]
