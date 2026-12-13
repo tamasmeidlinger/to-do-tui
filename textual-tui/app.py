@@ -25,6 +25,7 @@ from textual.widget import Widget
 from rich import box
 from rich.cells import cell_len
 from rich.console import Group
+from rich.measure import Measurement
 from rich.panel import Panel
 from rich.text import Text
 
@@ -70,6 +71,64 @@ def _todo_priority(todo: dict[str, Any]) -> int:
     if isinstance(priority, bool) or not isinstance(priority, int):
         return 1
     return priority if priority in range(1, 5) else 1
+
+
+def _truncate_cells(value: str, width: int) -> str:
+    if width <= 0:
+        return ""
+    if cell_len(value) <= width:
+        return value
+    ellipsis = "." * min(3, width)
+    while value and cell_len(value + ellipsis) > width:
+        value = value[:-1]
+    return f"{value}{ellipsis}"
+
+
+class TodoRowRenderable:
+    """Render a single fixed-height to-do row at the available width."""
+
+    def __init__(
+        self,
+        number: int,
+        title: str,
+        date_label: str,
+        priority: int,
+        selected: bool,
+    ) -> None:
+        self.number = number
+        self.title = title
+        self.date_label = date_label
+        self.priority = priority
+        self.selected = selected
+
+    def __rich_measure__(self, console: Any, max_width: int) -> Measurement:
+        return Measurement(0, max_width)
+
+    def __rich_console__(self, console: Any, options: Any):
+        width = options.max_width
+        prefix = f"{self.number}. "
+        priority_label = f"!{self.priority}"
+        suffix_width = cell_len(priority_label)
+        if self.date_label:
+            suffix_width += cell_len(self.date_label) + 1
+        title_width = max(
+            0,
+            width - cell_len(prefix) - suffix_width - 1,
+        )
+        title = _truncate_cells(self.title, title_width)
+        line = Text(f"{prefix}{title}", no_wrap=True)
+        gap = max(1, width - cell_len(line.plain) - suffix_width)
+        line.append(" " * gap)
+        if self.date_label:
+            line.append(
+                self.date_label,
+                style="bold reverse" if self.selected else "dim",
+            )
+            line.append(" ")
+        line.append(priority_label, style=PRIORITY_COLORS[self.priority])
+        if self.selected:
+            line.stylize("bold reverse")
+        yield line
 
 
 class CategoryWrapLayout(Layout):
@@ -469,25 +528,16 @@ class TodoApp(App[None]):
         if self.date_filter_mode:
             section_header.update(self._format_date_range())
 
-        rendered = Text()
+        rendered: Any = Text()
         if self.date_filter_mode:
             rendered = self._render_date_filtered_todos()
         elif not self.current_todos:
             if category:
                 rendered.append("No to-dos in this category.", style="dim")
         else:
-            line_width = self.query_one("#todo-lines", Static).size.width
+            rows: list[TodoRowRenderable] = []
             for index, todo in enumerate(self.current_todos):
                 title = str(todo.get("title", "")).replace("\n", " ")
-                prefix = f"{index + 1}. "
-                priority = todo.get("priority", 1)
-                if (
-                    isinstance(priority, bool)
-                    or not isinstance(priority, int)
-                    or priority not in range(1, 5)
-                ):
-                    priority = 1
-                priority_label = f"!{priority}"
                 try:
                     selected_date = date.fromisoformat(todo.get("date", ""))
                     date_label = (
@@ -496,39 +546,16 @@ class TodoApp(App[None]):
                     )
                 except (TypeError, ValueError):
                     date_label = ""
-                suffix_width = cell_len(priority_label)
-                if date_label:
-                    suffix_width += cell_len(date_label) + 1
-                title_width = max(
-                    0,
-                    line_width
-                    - cell_len(prefix)
-                    - suffix_width
-                    - 1,
-                )
-                if cell_len(title) > title_width:
-                    while title and cell_len(title + "…") > title_width:
-                        title = title[:-1]
-                    title = f"{title}…" if title_width else ""
-                selected = self.select_mode and index == self.todo_index
-                line = Text(f"{prefix}{title}")
-                gap = max(
-                    1,
-                    line_width - cell_len(line.plain) - suffix_width,
-                )
-                line.append(" " * gap)
-                if date_label:
-                    line.append(
+                rows.append(
+                    TodoRowRenderable(
+                        index + 1,
+                        title,
                         date_label,
-                        style="bold reverse" if selected else "dim",
+                        _todo_priority(todo),
+                        self.select_mode and index == self.todo_index,
                     )
-                    line.append(" ")
-                line.append(priority_label, style=PRIORITY_COLORS[priority])
-                if selected:
-                    line.stylize("bold reverse")
-                rendered.append(line)
-                if index < len(self.current_todos) - 1:
-                    rendered.append("\n")
+                )
+            rendered = Group(*rows)
         self.query_one("#todo-lines", Static).update(rendered)
         self.query_one("#no-categories", Static).set_class(
             not self.categories, "visible"
