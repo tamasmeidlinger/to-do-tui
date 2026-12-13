@@ -1652,7 +1652,7 @@ class DatePickerDialog(ModalScreen[str | None]):
         content-align: center middle;
     }
     #date-calendar {
-        height: 7;
+        height: auto;
         content-align: center middle;
     }
     #date-help {
@@ -1794,7 +1794,9 @@ class DateRangePickerDialog(ModalScreen[tuple[str, str] | None]):
     }
     #range-endpoint {
         height: 1;
+        margin-bottom: 1;
         color: $secondary;
+        text-style: bold;
         content-align: center middle;
     }
     #range-month {
@@ -1803,12 +1805,12 @@ class DateRangePickerDialog(ModalScreen[tuple[str, str] | None]):
         content-align: center middle;
     }
     #range-calendar {
-        height: 7;
+        height: auto;
         content-align: center middle;
     }
     #range-help {
-        height: 4;
-        margin-top: 1;
+        height: 3;
+        margin-top: 2;
         color: $secondary;
         content-align: center middle;
     }
@@ -1828,9 +1830,9 @@ class DateRangePickerDialog(ModalScreen[tuple[str, str] | None]):
             yield Static("", id="range-month", markup=False)
             yield Static("", id="range-calendar", markup=False)
             yield Static(
-                "h/l day  k/j week  H/L month\n"
-                "Tab switch / clear endpoint  ·  c clear range\n"
-                "S today  ·  Enter set endpoint / finish  ·  Esc cancel",
+                "h/l day · k/j week · H/L month\n"
+                "Tab replace endpoint · c clear range\n"
+                "S today · Enter select · Esc cancel",
                 id="range-help",
                 markup=False,
             )
@@ -1855,7 +1857,7 @@ class DateRangePickerDialog(ModalScreen[tuple[str, str] | None]):
             f"{start_label} - {end_label}"
         )
         self.query_one("#range-endpoint", Static).update(
-            f"Selecting {self.active_endpoint} date"
+            f"Select {self.active_endpoint} date"
         )
         self.query_one("#range-month", Static).update(
             f"{MONTH_ABBREVIATIONS[self.selected_date.month - 1]} "
