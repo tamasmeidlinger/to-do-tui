@@ -32,6 +32,7 @@ from rich.text import Text
 # This folder has a hyphen in its name and is run directly from the project root.
 # Add the project root so the existing utils package stays available.
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+SETTINGS_PATH = Path(__file__).resolve().with_name("default-range.json")
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
@@ -351,6 +352,7 @@ class TodoApp(App[None]):
     BINDINGS = [
         *_category_bindings(),
         Binding("0", "enter_date_filter", "Date filter"),
+        Binding("w", "edit_default_range", "Default range", show=False),
         Binding("i", "enter_select", "Select / insert mode"),
         Binding("enter", "enter_select", show=False),
         Binding("escape", "back", "Back / quit"),
@@ -420,9 +422,12 @@ class TodoApp(App[None]):
         self.category_index = 0
         self.todo_index = 0
         self.select_mode = False
+        self.default_extra_weeks = self._load_default_extra_weeks()
         today = date.today()
         self.date_filter_start = today - timedelta(days=today.weekday())
-        self.date_filter_end = self.date_filter_start + timedelta(days=6)
+        self.date_filter_end = self._default_range_end(
+            self.date_filter_start, self.default_extra_weeks
+        )
         self.date_filter_mode = False
         self.message = ""
         self._load_data()
@@ -484,6 +489,42 @@ class TodoApp(App[None]):
             self.message = f"Could not read {self.path}: {exc}"
         self.category_index = min(self.category_index, max(0, len(self.categories) - 1))
         self.todo_index = min(self.todo_index, max(0, len(self.current_todos) - 1))
+
+    @staticmethod
+    def _load_default_extra_weeks() -> int:
+        try:
+            with SETTINGS_PATH.open(encoding="utf-8") as file:
+                value = json.load(file)
+        except (OSError, json.JSONDecodeError):
+            return 0
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            return 0
+        today = date.today()
+        monday = today - timedelta(days=today.weekday())
+        max_extra_weeks = (date.max.toordinal() - monday.toordinal() - 6) // 7
+        if value > max_extra_weeks:
+            return 0
+        return value
+
+    @staticmethod
+    def _default_range_end(start: date, extra_weeks: int) -> date:
+        return start + timedelta(days=(extra_weeks + 1) * 7 - 1)
+
+    @staticmethod
+    def _date_range_label(start: date, end: date) -> str:
+        start_month = MONTH_ABBREVIATIONS[start.month - 1]
+        end_month = MONTH_ABBREVIATIONS[end.month - 1]
+        return f"{start.day} {start_month} - {end.day} {end_month}"
+
+    def _save_default_extra_weeks(self, extra_weeks: int) -> bool:
+        try:
+            with SETTINGS_PATH.open("w", encoding="utf-8") as file:
+                json.dump(extra_weeks, file)
+                file.write("\n")
+        except OSError as exc:
+            self._report_error(str(exc))
+            return False
+        return True
 
     def compose(self) -> ComposeResult:
         with Vertical(id="app-frame"):
@@ -573,6 +614,7 @@ class TodoApp(App[None]):
         if self.date_filter_mode:
             help_items = [
                 ("e", "change range"),
+                ("w", "default weeks"),
                 ("j/k", "scroll"),
                 ("Esc", "back to to-dos"),
             ]
@@ -644,11 +686,8 @@ class TodoApp(App[None]):
         return Group(*entries)
 
     def _format_date_range(self) -> str:
-        start_month = MONTH_ABBREVIATIONS[self.date_filter_start.month - 1]
-        end_month = MONTH_ABBREVIATIONS[self.date_filter_end.month - 1]
-        return (
-            f"{self.date_filter_start.day} {start_month} - "
-            f"{self.date_filter_end.day} {end_month}"
+        return self._date_range_label(
+            self.date_filter_start, self.date_filter_end
         )
 
     def _set_message(self, message: str) -> None:
@@ -1113,6 +1152,30 @@ class TodoApp(App[None]):
             self._set_message(self.message or "Edit failed")
         self.refresh_view()
 
+    def action_edit_default_range(self) -> None:
+        if not self.date_filter_mode:
+            return
+        self.push_screen(
+            DefaultRangeDialog(self.default_extra_weeks),
+            self._changed_default_extra_weeks,
+        )
+
+    def _changed_default_extra_weeks(self, extra_weeks: int | None) -> None:
+        if extra_weeks is None:
+            return
+        if not self._save_default_extra_weeks(extra_weeks):
+            self._set_message(self.message or "Default range could not be saved")
+            self.refresh_view()
+            return
+        self.default_extra_weeks = extra_weeks
+        today = date.today()
+        self.date_filter_start = today - timedelta(days=today.weekday())
+        self.date_filter_end = self._default_range_end(
+            self.date_filter_start, self.default_extra_weeks
+        )
+        self._set_message("Default range saved")
+        self.refresh_view()
+
     def _edited_todo_date(
         self,
         selected_date: str | None,
@@ -1279,6 +1342,91 @@ class TodoApp(App[None]):
         self.date_filter_end = date.fromisoformat(selected_range[1])
         self._set_message("Date range updated")
         self.refresh_view()
+
+
+class DefaultRangeDialog(ModalScreen[int | None]):
+    """Set the number of weeks added to the default current-week range."""
+
+    BINDINGS = [
+        Binding("escape", "cancel", show=False, priority=True),
+        Binding("enter", "save", show=False, priority=True),
+        Binding("+", "increase", show=False, priority=True),
+        Binding("-", "decrease", show=False, priority=True),
+    ]
+    CSS = """
+    DefaultRangeDialog {
+        align: center middle;
+        background: $background 85%;
+    }
+    #default-range-dialog {
+        width: 52;
+        height: auto;
+        border: round $accent;
+        background: $background;
+        padding: 1 2;
+    }
+    #default-range-title {
+        height: 1;
+        margin-bottom: 1;
+        text-style: bold;
+        content-align: center middle;
+    }
+    #default-range-preview {
+        height: 2;
+        content-align: center middle;
+    }
+    #default-range-help {
+        height: 1;
+        margin-top: 1;
+        color: $secondary;
+        content-align: center middle;
+    }
+    """
+
+    def __init__(self, extra_weeks: int):
+        super().__init__()
+        self.extra_weeks = extra_weeks
+        today = date.today()
+        self.start_date = today - timedelta(days=today.weekday())
+        self.max_extra_weeks = (
+            date.max.toordinal() - self.start_date.toordinal() - 6
+        ) // 7
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="default-range-dialog"):
+            yield Static("Default date range", id="default-range-title")
+            yield Static("", id="default-range-preview", markup=False)
+            yield Static(
+                "+/- change  ·  Enter save  ·  Esc cancel",
+                id="default-range-help",
+            )
+
+    def on_mount(self) -> None:
+        self.refresh_preview()
+
+    def refresh_preview(self) -> None:
+        end_date = TodoApp._default_range_end(self.start_date, self.extra_weeks)
+        label = TodoApp._date_range_label(self.start_date, end_date)
+        self.query_one("#default-range-preview", Static).update(
+            f"{self.extra_weeks}: {label}"
+        )
+
+    def action_increase(self) -> None:
+        if self.extra_weeks < self.max_extra_weeks:
+            self.extra_weeks += 1
+            self.refresh_preview()
+
+    def action_decrease(self) -> None:
+        if self.extra_weeks > 0:
+            self.extra_weeks -= 1
+            self.refresh_preview()
+
+    def action_save(self) -> None:
+        self.dismiss(self.extra_weeks)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
 
 class CategoryPickerDialog(ModalScreen[int | None]):
     """Keyboard-operated picker for choosing a destination category."""

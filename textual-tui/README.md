@@ -30,14 +30,18 @@ example, `To Do` becomes `to-do`); duplicate IDs are rejected. Categories after
 the ninth entry are ignored by the app.
 
 The date filter lists all dated to-dos in the selected range, sorted from
-highest to lowest priority, with each to-do's category shown. Its range starts
-at the current Monday through Sunday each time the app launches. Press `0` to
-open the filter and `e` to choose another range in the keyboard calendar. The
-calendar uses `h`/`l` to move by a day, `k`/`j` by a week, and `H`/`L` by a
-month. `Tab` switches to and clears the endpoint you want to replace; `c`
-clears the whole range and starts over at the start date. Press `Enter` to
-choose each endpoint; after both are set, the filter updates. `Esc` cancels the
-calendar or returns from the filter page. Use `j`/`k` to scroll through results.
+highest to lowest priority, with each to-do's category shown. By default, its
+range starts on the current Monday and ends on Sunday, with extra weeks added
+to the end when configured. While in the filter, press `w` to open the
+default-range popup, use `+`/`-` to change the count and preview the dates, then
+press `Enter` to save. The count appears only in the popup and is stored in
+`default-range.json` beside the TUI code. Press `e` to choose a custom range in
+the keyboard calendar; custom ranges remain session-only. The calendar uses
+`h`/`l` to move by a day, `k`/`j` by a week, and `H`/`L` by a month. `Tab`
+switches to and clears the endpoint you want to replace; `c` clears the whole
+range and starts over at the start date. Press `Enter` to choose each endpoint;
+after both are set, the filter updates. `Esc` cancels the calendar or returns
+from the filter page. Use `j`/`k` to scroll through results.
 
 In form modals, use `Tab` to move between fields and `Ctrl+S` to save. Details
 support multiple lines; titles are single-line. `Esc` cancels a modal.
