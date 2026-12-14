@@ -1,9 +1,6 @@
 """Textual version of the personal to-do interface."""
 
-from __future__ import annotations
-
 import calendar
-import json
 import os
 import sys
 from datetime import date, timedelta
@@ -28,22 +25,30 @@ from rich.console import Group
 from rich.measure import Measurement
 from rich.panel import Panel
 from rich.text import Text
+from sqlalchemy.exc import SQLAlchemyError
 
 # This folder has a hyphen in its name and is run directly from the project root.
 # Add the project root so the existing utils package stays available.
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-SETTINGS_PATH = Path(__file__).resolve().with_name("default-range.json")
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from utils.add_todo import add_todo
-from utils.add_category import add_category
-from utils.delete_category import delete_category
-from utils.delete_todo import delete_todo
-from utils.edit_todo import edit_todo
-from utils.rearrange_categories import rearrange_categories
-from utils.rearrange_todos import rearrange_todos
-from utils.todo_priority import update_todo_priority
+from utils.sqlite_db import (
+    DEFAULT_PATH as DATABASE_PATH,
+    add_category,
+    add_todo,
+    delete_category,
+    delete_todo,
+    edit_todo,
+    get_default_extra_weeks,
+    initialize_database,
+    load_categories,
+    move_todo,
+    rearrange_categories,
+    rearrange_todos,
+    set_default_extra_weeks,
+    update_todo_priority,
+)
 
 MONTH_ABBREVIATIONS = (
     "Jan",
@@ -415,9 +420,8 @@ class TodoApp(App[None]):
             selected_theme = self.get_theme(requested_theme)
             if selected_theme is not None:
                 self.theme = selected_theme.name
-        self.path = (
-            Path(path) if path is not None else Path.cwd() / "data" / "to-do-test.json"
-        )
+        self.path = Path(path) if path is not None else DATABASE_PATH
+        initialize_database(self.path)
         self.categories: list[dict[str, Any]] = []
         self.category_index = 0
         self.todo_index = 0
@@ -472,30 +476,24 @@ class TodoApp(App[None]):
         return sorted(
             matching,
             key=lambda item: (
-                date.fromisoformat(item[1].get("date", "")),
                 -_todo_priority(item[1]),
+                date.fromisoformat(item[1].get("date", "")),
             ),
         )
 
     def _load_data(self) -> None:
         try:
-            with self.path.open(encoding="utf-8") as file:
-                data = json.load(file)
-            if not isinstance(data, list):
-                raise ValueError("Expected a list of categories")
-            self.categories = data[:9]
-        except (OSError, json.JSONDecodeError, ValueError) as exc:
+            self.categories = load_categories(self.path)
+        except (OSError, SQLAlchemyError, ValueError) as exc:
             self.categories = []
             self.message = f"Could not read {self.path}: {exc}"
         self.category_index = min(self.category_index, max(0, len(self.categories) - 1))
         self.todo_index = min(self.todo_index, max(0, len(self.current_todos) - 1))
 
-    @staticmethod
-    def _load_default_extra_weeks() -> int:
+    def _load_default_extra_weeks(self) -> int:
         try:
-            with SETTINGS_PATH.open(encoding="utf-8") as file:
-                value = json.load(file)
-        except (OSError, json.JSONDecodeError):
+            value = get_default_extra_weeks(self.path)
+        except (OSError, SQLAlchemyError):
             return 0
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
             return 0
@@ -517,14 +515,7 @@ class TodoApp(App[None]):
         return f"{start.day} {start_month} - {end.day} {end_month}"
 
     def _save_default_extra_weeks(self, extra_weeks: int) -> bool:
-        try:
-            with SETTINGS_PATH.open("w", encoding="utf-8") as file:
-                json.dump(extra_weeks, file)
-                file.write("\n")
-        except OSError as exc:
-            self._report_error(str(exc))
-            return False
-        return True
+        return set_default_extra_weeks(extra_weeks, self.path, self._report_error)
 
     def compose(self) -> ComposeResult:
         with Vertical(id="app-frame"):
@@ -1063,30 +1054,11 @@ class TodoApp(App[None]):
 
         target_category = target_categories[selected]
         self.message = ""
-        if not add_todo(
-            target_category["id"], self.path, dict(todo), self._report_error
+        if not move_todo(
+            todo["id"], source_category["id"], target_category["id"],
+            self.path, self._report_error
         ):
             self._set_message(self.message or "Move failed")
-            self.refresh_view()
-            return
-
-        self.message = ""
-        if not delete_todo(
-            source_category["id"], self.path, todo["id"], self._report_error
-        ):
-            removal_error = self.message or "could not remove the original to-do"
-            self.message = ""
-            if delete_todo(
-                target_category["id"], self.path, todo["id"], self._report_error
-            ):
-                self._set_message(
-                    f"Move failed: {removal_error}. The original to-do was kept."
-                )
-            else:
-                rollback_error = self.message or "could not remove the added copy"
-                self._set_message(
-                    f"Move incomplete: {removal_error}; rollback failed: {rollback_error}"
-                )
             self.refresh_view()
             return
 
@@ -1285,38 +1257,11 @@ class TodoApp(App[None]):
             self._set_message(f"Position must be between 1 and {len(priority_group)}")
             return
 
-        raw_todos = category.get("toDos", []) if category else []
-        if not isinstance(raw_todos, list):
-            self._set_message("Could not read category to-dos")
-            return
-        remaining_todos = [
-            item for item in raw_todos if item.get("id") != todo["id"]
-        ]
-        remaining_group = [
-            item for item in remaining_todos if _todo_priority(item) == priority
-        ]
-        if place - 1 < len(remaining_group):
-            anchor = remaining_group[place - 1]
-            insertion_index = next(
-                index
-                for index, item in enumerate(remaining_todos)
-                if item.get("id") == anchor.get("id")
-            )
-        elif remaining_group:
-            last_peer_id = remaining_group[-1].get("id")
-            insertion_index = next(
-                index + 1
-                for index, item in enumerate(remaining_todos)
-                if item.get("id") == last_peer_id
-            )
-        else:
-            return
-
         if category and rearrange_todos(
             category["id"],
             self.path,
             todo["id"],
-            insertion_index + 1,
+            place,
             self._report_error,
         ):
             self._load_data()
@@ -2100,7 +2045,7 @@ class FormDialog(ModalScreen[list[str] | None]):
 
 
 def start(path: str | Path | None = None) -> None:
-    """Run the Textual interface using data/to-do-test.json by default."""
+    """Run the Textual interface using the SQLite database by default."""
     TodoApp(path).run()
 
 

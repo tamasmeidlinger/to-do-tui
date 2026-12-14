@@ -23,20 +23,22 @@ to delete the selected category, and `r` to move it to a numbered position.
 Use `0` to open the date filter, `i` to enter select mode, and `Esc` to quit. The
 app supports up to nine categories. In select mode, use `j`/`k` to move. Use
 `a`, `v`, `d`, `x`, `e`, or `r` to add a to-do, view it, set its date, delete
-it, edit it, or reorder it. `Esc` returns to normal mode. Category data keeps the
-existing JSON structure: a list of objects with `id`, `categoryName`, and
-`toDos` fields. New IDs are lowercase slugs from the category name (for
-example, `To Do` becomes `to-do`); duplicate IDs are rejected. Categories after
-the ninth entry are ignored by the app.
+it, edit it, or reorder it. `Esc` returns to normal mode. Categories and to-dos
+are stored in the SQLite database `data/todos.sqlite3`. A new database starts
+empty; existing JSON files are not imported. New category IDs are lowercase
+slugs from the category name (for example, `To Do` becomes `to-do`); duplicate
+IDs are rejected. Category positions are positive and unique, as are todo
+positions within each category. Todos can be reordered only within their
+priority group; higher priority groups stay above lower priority groups.
 
 The date filter lists all dated to-dos in the selected range, sorted from
 highest to lowest priority, with each to-do's category shown. By default, its
 range starts on the current Monday and ends on Sunday, with extra weeks added
 to the end when configured. While in the filter, press `w` to open the
 default-range popup, use `+`/`-` to change the count and preview the dates, then
-press `Enter` to save. The count appears only in the popup and is stored in
-`default-range.json` beside the TUI code. Press `e` to choose a custom range in
-the keyboard calendar; custom ranges remain session-only. The calendar uses
+press `Enter` to save. The count appears only in the popup and is stored in the
+SQLite database. Press `e` to choose a custom range in the keyboard calendar;
+custom ranges remain session-only. The calendar uses
 `h`/`l` to move by a day, `k`/`j` by a week, and `H`/`L` by a month. `Tab`
 switches to and clears the endpoint you want to replace; `c` clears the whole
 range and starts over at the start date. Press `Enter` to choose each endpoint;
@@ -49,4 +51,5 @@ support multiple lines; titles are single-line. `Esc` cancels a modal.
 When adding a to-do, the optional date field opens the keyboard calendar on
 `Enter`. In to-do select mode, `d` opens that calendar for the selected to-do;
 press `c` in the calendar to clear its date and `Enter` to choose a date. Dates
-are stored as `YYYY-MM-DD` and shown beside the priority as `15 Oct`.
+are stored in the database as `YYYY-MM-DD` text and shown beside the priority as
+`15 Oct`.
