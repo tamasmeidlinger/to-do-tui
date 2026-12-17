@@ -241,6 +241,15 @@ class TodoApp(App[None]):
     #categories.hidden {
         display: none;
     }
+    #todo-lines.hidden,
+    #date-filter-results.hidden,
+    .date-filter-row.hidden {
+        display: none;
+    }
+    #date-filter-results,
+    .date-filter-row {
+        height: auto;
+    }
     #no-categories {
         display: none;
         height: 1;
@@ -370,8 +379,8 @@ class TodoApp(App[None]):
         Binding("up", "move_up", show=False),
         Binding("a", "add_todo", "Add", show=False),
         Binding("v", "view_todo", "View", show=False),
-        Binding("d", "date_or_delete", "Date / delete", show=False),
-        Binding("x", "delete_selected_todo", "Delete", show=False),
+        Binding("d", "date_or_delete", "Date", show=False),
+        Binding("x", "delete_current", "Delete", show=False),
         Binding("e", "edit_todo", "Edit", show=False),
         Binding("r", "rearrange_todo", "Reorder", show=False),
         Binding("m", "move_todo", "Move to category", show=False),
@@ -425,6 +434,8 @@ class TodoApp(App[None]):
         self.categories: list[dict[str, Any]] = []
         self.category_index = 0
         self.todo_index = 0
+        self.date_filter_index = 0
+        self.date_filter_select_mode = False
         self.select_mode = False
         self.default_extra_weeks = self._load_default_extra_weeks()
         today = date.today()
@@ -457,13 +468,14 @@ class TodoApp(App[None]):
         return None
 
     @property
-    def date_filtered_todos(self) -> list[tuple[str, dict[str, Any]]]:
-        matching: list[tuple[str, dict[str, Any]]] = []
+    def date_filter_entries(
+        self,
+    ) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+        matching: list[tuple[dict[str, Any], dict[str, Any]]] = []
         for category in self.categories:
             todos = category.get("toDos", [])
             if not isinstance(todos, list):
                 continue
-            category_name = str(category.get("categoryName") or "Category")
             for todo in todos:
                 if not isinstance(todo, dict):
                     continue
@@ -472,13 +484,40 @@ class TodoApp(App[None]):
                 except (TypeError, ValueError):
                     continue
                 if self.date_filter_start <= todo_date <= self.date_filter_end:
-                    matching.append((category_name, todo))
+                    matching.append((category, todo))
         return sorted(
             matching,
             key=lambda item: (
-                -_todo_priority(item[1]),
                 date.fromisoformat(item[1].get("date", "")),
+                -_todo_priority(item[1]),
             ),
+        )
+
+    @property
+    def date_filtered_todos(self) -> list[tuple[str, dict[str, Any]]]:
+        return [
+            (str(category.get("categoryName") or "Category"), todo)
+            for category, todo in self.date_filter_entries
+        ]
+
+    @property
+    def current_date_filter_entry(
+        self,
+    ) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        entries = self.date_filter_entries
+        if 0 <= self.date_filter_index < len(entries):
+            return entries[self.date_filter_index]
+        return None
+
+    def _keep_date_filter_selection(self, todo_id: str, fallback_index: int) -> None:
+        entries = self.date_filter_entries
+        self.date_filter_index = next(
+            (
+                index
+                for index, (_, todo) in enumerate(entries)
+                if todo.get("id") == todo_id
+            ),
+            min(fallback_index, max(0, len(entries) - 1)),
         )
 
     def _load_data(self) -> None:
@@ -489,6 +528,9 @@ class TodoApp(App[None]):
             self.message = f"Could not read {self.path}: {exc}"
         self.category_index = min(self.category_index, max(0, len(self.categories) - 1))
         self.todo_index = min(self.todo_index, max(0, len(self.current_todos) - 1))
+        self.date_filter_index = min(
+            self.date_filter_index, max(0, len(self.date_filter_entries) - 1)
+        )
 
     def _load_default_extra_weeks(self) -> int:
         try:
@@ -521,7 +563,7 @@ class TodoApp(App[None]):
         with Vertical(id="app-frame"):
             with CategoryTabBar(id="categories"):
                 yield Static("No categories", id="no-categories", classes="visible")
-                for index in range(9):
+                for index in range(len(self.categories)):
                     yield Static(
                         "", id=f"category-{index}", classes="category-tab hidden"
                     )
@@ -533,6 +575,8 @@ class TodoApp(App[None]):
                 yield Static("Todos", id="todo-heading", markup=False)
                 with VerticalScroll(id="todo-scroll"):
                     yield Static(id="todo-lines")
+                    with Vertical(id="date-filter-results", classes="hidden"):
+                        pass
             yield Static("", id="help")
 
     def on_mount(self) -> None:
@@ -548,7 +592,7 @@ class TodoApp(App[None]):
             heading = category.get("categoryName", "Todos") if category else "Todos"
         self.query_one("#todo-heading", Static).update(Text(str(heading)))
         if self.date_filter_mode:
-            mode_label = "FILTER"
+            mode_label = "FILTER SELECT" if self.date_filter_select_mode else "FILTER"
         else:
             mode_label = "SELECT" if self.select_mode else "NORMAL"
         self.query_one("#mode", Static).update(mode_label)
@@ -560,13 +604,17 @@ class TodoApp(App[None]):
         if self.date_filter_mode:
             section_header.update(self._format_date_range())
 
-        rendered: Any = Text()
-        if self.date_filter_mode:
-            rendered = self._render_date_filtered_todos()
-        elif not self.current_todos:
+        date_filter_entries = (
+            self.date_filter_entries if self.date_filter_mode else []
+        )
+        if self.date_filter_mode and not date_filter_entries:
+            rendered: Any = Text("No dated to-dos in this range.", style="dim")
+        else:
+            rendered = Text()
+        if not self.date_filter_mode and not self.current_todos:
             if category:
                 rendered.append("No to-dos in this category.", style="dim")
-        else:
+        elif not self.date_filter_mode:
             rows: list[TodoRowRenderable] = []
             for index, todo in enumerate(self.current_todos):
                 title = str(todo.get("title", "")).replace("\n", " ")
@@ -588,27 +636,65 @@ class TodoApp(App[None]):
                     )
                 )
             rendered = Group(*rows)
-        self.query_one("#todo-lines", Static).update(rendered)
+        todo_lines = self.query_one("#todo-lines", Static)
+        todo_lines.update(rendered)
+        date_filter_results = self.query_one("#date-filter-results", Vertical)
+        if self.date_filter_mode and date_filter_entries:
+            self.date_filter_index = min(
+                self.date_filter_index, len(date_filter_entries) - 1
+            )
+            todo_lines.add_class("hidden")
+            date_filter_results.remove_class("hidden")
+            self._update_date_filter_rows(date_filter_entries)
+        else:
+            if self.date_filter_mode:
+                self.date_filter_index = 0
+            todo_lines.remove_class("hidden")
+            date_filter_results.add_class("hidden")
+            self._update_date_filter_rows([])
         self.query_one("#no-categories", Static).set_class(
             not self.categories, "visible"
         )
-        category_labels = [
-            f"{index + 1}. {category.get('categoryName') or 'Category'}"
-            for index, category in enumerate(self.categories)
-        ]
-        category_tabs = self.query(".category-tab")
+        category_tabs = list(self.query(".category-tab"))
+        missing_tabs = len(self.categories) - len(category_tabs)
+        if missing_tabs > 0:
+            new_tabs = [
+                Static(
+                    "", id=f"category-{index}", classes="category-tab hidden"
+                )
+                for index in range(len(category_tabs), len(self.categories))
+            ]
+            self.query_one("#categories").mount(*new_tabs)
+            category_tabs.extend(new_tabs)
         for index, category_tab in enumerate(category_tabs):
             visible = index < len(self.categories)
-            category_tab.update(Text(category_labels[index]) if visible else "")
+            if visible:
+                category_name = str(
+                    self.categories[index].get("categoryName") or "Category"
+                )
+                category_tab.update(Text(f"{index + 1}. {category_name}"))
+            else:
+                category_tab.update("")
             category_tab.set_class(not visible, "hidden")
             category_tab.set_class(visible and index == self.category_index, "active")
         if self.date_filter_mode:
-            help_items = [
-                ("e", "change range"),
-                ("w", "default weeks"),
-                ("j/k", "scroll"),
-                ("Esc", "back to to-dos"),
-            ]
+            if self.date_filter_select_mode:
+                help_items = [
+                    ("j/k", "move"),
+                    ("d", "date (c clears)"),
+                    ("-/+", "priority"),
+                    ("e", "change range"),
+                    ("w", "default weeks"),
+                    ("Esc", "back to filter"),
+                ]
+            else:
+                help_items = [
+                    ("j/k", "scroll"),
+                    ("i", "select"),
+                    ("e", "change range"),
+                    ("w", "default weeks"),
+                    ("Esc", "back to to-dos"),
+                ]
         elif self.select_mode:
             help_items = [
                 ("j/k", "move"),
@@ -627,7 +713,7 @@ class TodoApp(App[None]):
                 ("1-9", "switch"),
                 ("j/k", "previous/next category"),
                 ("a", "add category"),
-                ("d", "delete category"),
+                ("x", "delete category"),
                 ("r", "reorder categories"),
                 ("i", "select"),
                 ("0", "date filter"),
@@ -641,40 +727,92 @@ class TodoApp(App[None]):
             help_text.append(f" {description}")
         self.query_one("#help", Static).update(help_text)
 
-    def _render_date_filtered_todos(self) -> Group | Text:
-        todos = self.date_filtered_todos
-        if not todos:
-            return Text("No dated to-dos in this range.", style="dim")
+    def _update_date_filter_rows(
+        self, entries: list[tuple[dict[str, Any], dict[str, Any]]]
+    ) -> None:
+        results = self.query_one("#date-filter-results", Vertical)
+        rows = list(results.query(".date-filter-row"))
+        if len(entries) > len(rows):
+            new_rows = [
+                Static(
+                    "",
+                    id=f"date-filter-row-{index}",
+                    classes="date-filter-row hidden",
+                )
+                for index in range(len(rows), len(entries))
+            ]
+            results.mount(*new_rows)
+            rows.extend(new_rows)
 
+        for index, row in enumerate(rows):
+            visible = index < len(entries)
+            row.set_class(not visible, "hidden")
+            if visible:
+                category, todo = entries[index]
+                row.update(
+                    self._render_date_filter_entry(
+                        category,
+                        todo,
+                        selected=(
+                            self.date_filter_select_mode
+                            and index == self.date_filter_index
+                        ),
+                    )
+                )
+            else:
+                row.update("")
+
+        if entries:
+            self.call_after_refresh(self._scroll_to_date_filter_selection)
+
+    def _render_date_filter_entry(
+        self,
+        category: dict[str, Any],
+        todo: dict[str, Any],
+        *,
+        selected: bool,
+    ) -> Panel:
         theme = self.get_theme(self.theme)
         category_color = theme.secondary if theme is not None else "#b4befe"
         border_color = theme.accent if theme is not None else "#84a8c6"
-        entries: list[Panel] = []
-        for category_name, todo in todos:
-            todo_title = str(todo.get("title", "")).replace("\n", " ")
-            selected_date = date.fromisoformat(todo["date"])
-            date_label = (
-                f"{selected_date.day}\u00a0"
-                f"{MONTH_ABBREVIATIONS[selected_date.month - 1]}"
+        selected_date = date.fromisoformat(todo["date"])
+        date_label = (
+            f"{selected_date.day}\u00a0"
+            f"{MONTH_ABBREVIATIONS[selected_date.month - 1]}"
+        )
+        priority = _todo_priority(todo)
+        todo_title = str(todo.get("title", "")).replace("\n", " ")
+        entry = Text()
+        entry.append(
+            f"{category.get('categoryName') or 'Category'}:\n",
+            style=category_color,
+        )
+        entry.append(f"{todo_title}\n")
+        entry.append(date_label, style="dim")
+        entry.append("\u00a0")
+        entry.append(f"!{priority}", style=PRIORITY_COLORS[priority])
+        border_style = (
+            f"bold {theme.warning if theme is not None else '#f9e2af'}"
+            if selected
+            else f"dim {border_color}"
+        )
+        return Panel(
+            entry,
+            box=box.ROUNDED,
+            border_style=border_style,
+            padding=(0, 1),
+            expand=True,
+        )
+
+    def _scroll_to_date_filter_selection(self) -> None:
+        entries = self.date_filter_entries
+        if not self.date_filter_mode or not entries:
+            return
+        rows = list(self.query(".date-filter-row"))
+        if self.date_filter_index < len(rows):
+            self.query_one("#todo-scroll", VerticalScroll).scroll_to_widget(
+                rows[self.date_filter_index], animate=False
             )
-            priority = _todo_priority(todo)
-            priority_label = f"!{priority}"
-            entry = Text()
-            entry.append(f"{category_name}:\n", style=category_color)
-            entry.append(f"{todo_title}\n")
-            entry.append(date_label, style="dim")
-            entry.append("\u00a0")
-            entry.append(priority_label, style=PRIORITY_COLORS[priority])
-            entries.append(
-                Panel(
-                    entry,
-                    box=box.ROUNDED,
-                    border_style=border_color,
-                    padding=(0, 1),
-                    expand=True,
-                )
-            )
-        return Group(*entries)
 
     def _format_date_range(self) -> str:
         return self._date_range_label(
@@ -730,6 +868,8 @@ class TodoApp(App[None]):
         if self.select_mode or self.date_filter_mode:
             return
         self.date_filter_mode = True
+        self.date_filter_index = 0
+        self.date_filter_select_mode = False
         self._set_message("")
         self.refresh_view()
 
@@ -746,6 +886,10 @@ class TodoApp(App[None]):
 
     def action_enter_select(self) -> None:
         if self.date_filter_mode:
+            if self.date_filter_entries:
+                self.date_filter_select_mode = True
+                self._set_message("Select a to-do")
+                self.refresh_view()
             return
         if self.current_category:
             self.select_mode = True
@@ -755,6 +899,11 @@ class TodoApp(App[None]):
 
     def action_back(self) -> None:
         if self.date_filter_mode:
+            if self.date_filter_select_mode:
+                self.date_filter_select_mode = False
+                self._set_message("Filter mode")
+                self.refresh_view()
+                return
             self.date_filter_mode = False
             self._set_message("Back to to-dos")
             self.refresh_view()
@@ -768,7 +917,12 @@ class TodoApp(App[None]):
 
     def action_move_down(self) -> None:
         if self.date_filter_mode:
-            self.query_one("#todo-scroll", VerticalScroll).scroll_down(animate=False)
+            if self.date_filter_entries:
+                self.date_filter_index = min(
+                    len(self.date_filter_entries) - 1,
+                    self.date_filter_index + 1,
+                )
+                self.refresh_view()
             return
         if self.select_mode and self.current_todos:
             self.todo_index = min(len(self.current_todos) - 1, self.todo_index + 1)
@@ -776,7 +930,9 @@ class TodoApp(App[None]):
 
     def action_move_up(self) -> None:
         if self.date_filter_mode:
-            self.query_one("#todo-scroll", VerticalScroll).scroll_up(animate=False)
+            if self.date_filter_entries:
+                self.date_filter_index = max(0, self.date_filter_index - 1)
+                self.refresh_view()
             return
         if self.select_mode and self.current_todos:
             self.todo_index = max(0, self.todo_index - 1)
@@ -815,9 +971,17 @@ class TodoApp(App[None]):
         self._change_todo_priority(1)
 
     def _change_todo_priority(self, amount: int) -> None:
-        if self.date_filter_mode or not self.select_mode:
+        if self.date_filter_mode:
+            if not self.date_filter_select_mode:
+                return
+            selected_entry = self.current_date_filter_entry
+            if not selected_entry:
+                return
+            category, todo = selected_entry
+        elif self.select_mode:
+            todo, category = self.current_todo, self.current_category
+        else:
             return
-        todo, category = self.current_todo, self.current_category
         if not todo or not category:
             return
 
@@ -838,14 +1002,17 @@ class TodoApp(App[None]):
         ):
             selected_id = todo["id"]
             self._load_data()
-            self.todo_index = next(
-                (
-                    index
-                    for index, item in enumerate(self.current_todos)
-                    if item.get("id") == selected_id
-                ),
-                0,
-            )
+            if self.date_filter_mode:
+                self._keep_date_filter_selection(selected_id, self.date_filter_index)
+            else:
+                self.todo_index = next(
+                    (
+                        index
+                        for index, item in enumerate(self.current_todos)
+                        if item.get("id") == selected_id
+                    ),
+                    0,
+                )
             self._set_message("")
         else:
             self._set_message(self.message or "Priority update failed")
@@ -855,9 +1022,6 @@ class TodoApp(App[None]):
         if self.date_filter_mode:
             return
         if not self.select_mode:
-            if len(self.categories) >= 9:
-                self._set_message("Maximum of 9 categories reached")
-                return
             self.push_screen(
                 FormDialog("Add a category", [("Name", "", False)]),
                 self._added_category,
@@ -938,7 +1102,7 @@ class TodoApp(App[None]):
         details = str(todo.get("details") or "(No details)")
         self.push_screen(InfoDialog(title, "", body=details, confirm_label="Close"))
 
-    def action_delete_todo(self) -> None:
+    def action_delete_current(self) -> None:
         if self.date_filter_mode:
             return
         if not self.select_mode:
@@ -975,15 +1139,11 @@ class TodoApp(App[None]):
 
     def action_date_or_delete(self) -> None:
         if self.date_filter_mode:
-            return
-        if self.select_mode:
             self.action_edit_todo_date()
             return
-        self.action_delete_todo()
-
-    def action_delete_selected_todo(self) -> None:
-        if not self.date_filter_mode and self.select_mode:
-            self.action_delete_todo()
+        if not self.select_mode:
+            return
+        self.action_edit_todo_date()
 
     def _deleted_category(
         self, confirmed: bool | None, category: dict[str, Any]
@@ -1088,8 +1248,16 @@ class TodoApp(App[None]):
         )
 
     def action_edit_todo_date(self) -> None:
-        todo, category = self.current_todo, self.current_category
-        if self.date_filter_mode or not self.select_mode:
+        if self.date_filter_mode:
+            if not self.date_filter_select_mode:
+                return
+            selected_entry = self.current_date_filter_entry
+            if not selected_entry:
+                return
+            category, todo = selected_entry
+        elif self.select_mode:
+            todo, category = self.current_todo, self.current_category
+        else:
             return
         if not todo or not category:
             return
@@ -1145,6 +1313,7 @@ class TodoApp(App[None]):
         self.date_filter_end = self._default_range_end(
             self.date_filter_start, self.default_extra_weeks
         )
+        self.date_filter_index = 0
         self._set_message("Default range saved")
         self.refresh_view()
 
@@ -1156,6 +1325,7 @@ class TodoApp(App[None]):
     ) -> None:
         if selected_date is None:
             return
+        fallback_index = self.date_filter_index
         self.message = ""
         ok = edit_todo(
             category["id"],
@@ -1166,6 +1336,8 @@ class TodoApp(App[None]):
         )
         if ok:
             self._load_data()
+            if self.date_filter_mode:
+                self._keep_date_filter_selection(todo["id"], fallback_index)
             self._set_message(
                 "To-do date cleared" if not selected_date else "To-do date saved"
             )
@@ -1285,6 +1457,7 @@ class TodoApp(App[None]):
             return
         self.date_filter_start = date.fromisoformat(selected_range[0])
         self.date_filter_end = date.fromisoformat(selected_range[1])
+        self.date_filter_index = 0
         self._set_message("Date range updated")
         self.refresh_view()
 

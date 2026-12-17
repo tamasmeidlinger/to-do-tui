@@ -14,7 +14,6 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, rela
 
 
 DEFAULT_PATH = Path(__file__).resolve().parents[1] / "data" / "todos.sqlite3"
-MAX_CATEGORIES = 9
 ErrorCallback = Callable[[str], None] | None
 
 
@@ -146,7 +145,7 @@ def load_categories(path: str | Path | None = None) -> list[dict[str, Any]]:
     engine, session = _open_session(path)
     try:
         categories = session.scalars(
-            select(Category).order_by(Category.position, Category.id).limit(MAX_CATEGORIES)
+            select(Category).order_by(Category.position, Category.id)
         ).all()
         return [
             {
@@ -180,8 +179,6 @@ def add_category(name: str, path: str | Path | None = None, on_error: ErrorCallb
             raise ValueError("Category name cannot be empty")
         if not category_id:
             raise ValueError("Category name must contain letters or numbers")
-        if session.scalar(select(func.count()).select_from(Category)) >= MAX_CATEGORIES:
-            raise ValueError(f"Maximum of {MAX_CATEGORIES} categories reached")
         position = (session.scalar(select(func.max(Category.position))) or 0) + 1
         session.add(Category(id=category_id, name=clean_name, position=position))
         session.commit()
