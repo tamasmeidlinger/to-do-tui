@@ -25,7 +25,8 @@ the selected category, and `r` to move it to a numbered position.
 Use `0` to open the date filter, `i` to enter select mode, and `Esc` to quit.
 In select mode, use `j`/`k` to move. Use `a`, `v`, `d`, `x`, `e`, or `r` to add
 a to-do, view it, set its date, delete it, edit it, or reorder it. `Esc` returns
-to normal mode. Categories and to-dos
+to normal mode. The selected to-do is marked with a shaded row background.
+Categories and to-dos
 are stored in the SQLite database `data/todos.sqlite3`. A new database starts
 empty; existing JSON files are not imported. New category IDs are lowercase
 slugs from the category name (for example, `To Do` becomes `to-do`); duplicate

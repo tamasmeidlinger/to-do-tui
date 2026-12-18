@@ -100,12 +100,14 @@ class TodoRowRenderable:
         date_label: str,
         priority: int,
         selected: bool,
+        selection_background: str,
     ) -> None:
         self.number = number
         self.title = title
         self.date_label = date_label
         self.priority = priority
         self.selected = selected
+        self.selection_background = selection_background
 
     def __rich_measure__(self, console: Any, max_width: int) -> Measurement:
         return Measurement(0, max_width)
@@ -128,12 +130,12 @@ class TodoRowRenderable:
         if self.date_label:
             line.append(
                 self.date_label,
-                style="bold reverse" if self.selected else "dim",
+                style="dim",
             )
             line.append(" ")
         line.append(priority_label, style=PRIORITY_COLORS[self.priority])
         if self.selected:
-            line.stylize("bold reverse")
+            line.stylize(f"bold on {self.selection_background}")
         yield line
 
 
@@ -616,6 +618,10 @@ class TodoApp(App[None]):
                 rendered.append("No to-dos in this category.", style="dim")
         elif not self.date_filter_mode:
             rows: list[TodoRowRenderable] = []
+            theme = self.get_theme(self.theme)
+            selection_background = (
+                theme.boost if theme is not None else "#45475a"
+            )
             for index, todo in enumerate(self.current_todos):
                 title = str(todo.get("title", "")).replace("\n", " ")
                 try:
@@ -633,6 +639,7 @@ class TodoApp(App[None]):
                         date_label,
                         _todo_priority(todo),
                         self.select_mode and index == self.todo_index,
+                        selection_background,
                     )
                 )
             rendered = Group(*rows)
