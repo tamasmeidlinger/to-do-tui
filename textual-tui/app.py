@@ -99,15 +99,11 @@ class TodoRowRenderable:
         title: str,
         date_label: str,
         priority: int,
-        selected: bool,
-        selection_background: str,
     ) -> None:
         self.number = number
         self.title = title
         self.date_label = date_label
         self.priority = priority
-        self.selected = selected
-        self.selection_background = selection_background
 
     def __rich_measure__(self, console: Any, max_width: int) -> Measurement:
         return Measurement(0, max_width)
@@ -128,14 +124,9 @@ class TodoRowRenderable:
         gap = max(1, width - cell_len(line.plain) - suffix_width)
         line.append(" " * gap)
         if self.date_label:
-            line.append(
-                self.date_label,
-                style="dim",
-            )
+            line.append(self.date_label, style="dim")
             line.append(" ")
         line.append(priority_label, style=PRIORITY_COLORS[self.priority])
-        if self.selected:
-            line.stylize(f"bold on {self.selection_background}")
         yield line
 
 
@@ -617,11 +608,7 @@ class TodoApp(App[None]):
             if category:
                 rendered.append("No to-dos in this category.", style="dim")
         elif not self.date_filter_mode:
-            rows: list[TodoRowRenderable] = []
-            theme = self.get_theme(self.theme)
-            selection_background = (
-                theme.boost if theme is not None else "#45475a"
-            )
+            rows: list[Any] = []
             for index, todo in enumerate(self.current_todos):
                 title = str(todo.get("title", "")).replace("\n", " ")
                 try:
@@ -632,16 +619,24 @@ class TodoApp(App[None]):
                     )
                 except (TypeError, ValueError):
                     date_label = ""
-                rows.append(
-                    TodoRowRenderable(
-                        index + 1,
-                        title,
-                        date_label,
-                        _todo_priority(todo),
-                        self.select_mode and index == self.todo_index,
-                        selection_background,
-                    )
+                row = TodoRowRenderable(
+                    index + 1,
+                    title,
+                    date_label,
+                    _todo_priority(todo),
                 )
+                if self.select_mode and index == self.todo_index:
+                    rows.append(
+                        Panel(
+                            row,
+                            box=box.ROUNDED,
+                            border_style=self._selection_border_style(True),
+                            padding=(0, 1),
+                            expand=True,
+                        )
+                    )
+                else:
+                    rows.append(row)
             rendered = Group(*rows)
         todo_lines = self.query_one("#todo-lines", Static)
         todo_lines.update(rendered)
@@ -781,7 +776,6 @@ class TodoApp(App[None]):
     ) -> Panel:
         theme = self.get_theme(self.theme)
         category_color = theme.secondary if theme is not None else "#b4befe"
-        border_color = theme.accent if theme is not None else "#84a8c6"
         selected_date = date.fromisoformat(todo["date"])
         date_label = (
             f"{selected_date.day}\u00a0"
@@ -798,18 +792,21 @@ class TodoApp(App[None]):
         entry.append(date_label, style="dim")
         entry.append("\u00a0")
         entry.append(f"!{priority}", style=PRIORITY_COLORS[priority])
-        border_style = (
-            f"bold {theme.warning if theme is not None else '#f9e2af'}"
-            if selected
-            else f"dim {border_color}"
-        )
         return Panel(
             entry,
             box=box.ROUNDED,
-            border_style=border_style,
+            border_style=self._selection_border_style(selected),
             padding=(0, 1),
             expand=True,
         )
+
+    def _selection_border_style(self, selected: bool) -> str:
+        theme = self.get_theme(self.theme)
+        if selected:
+            color = theme.warning if theme is not None else "#f9e2af"
+            return f"bold {color}"
+        color = theme.accent if theme is not None else "#84a8c6"
+        return f"dim {color}"
 
     def _scroll_to_date_filter_selection(self) -> None:
         entries = self.date_filter_entries
