@@ -592,7 +592,7 @@ class TodoApp(App[None]):
             heading = category.get("categoryName", "Todos") if category else "Todos"
         self.query_one("#todo-heading", Static).update(Text(str(heading)))
         if self.date_filter_mode:
-            mode_label = "FILTER SELECT" if self.date_filter_select_mode else "FILTER"
+            mode_label = "SELECT" if self.date_filter_select_mode else "FILTER"
         else:
             mode_label = "SELECT" if self.select_mode else "NORMAL"
         self.query_one("#mode", Static).update(mode_label)
