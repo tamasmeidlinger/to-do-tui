@@ -891,7 +891,6 @@ class TodoApp(App[None]):
     def action_enter_select(self) -> None:
         if self.date_filter_mode:
             if not self.date_filter_select_mode and self.date_filter_entries:
-                self.date_filter_index = 0
                 self.date_filter_select_mode = True
                 self._set_message("Select a to-do")
                 self.refresh_view()
