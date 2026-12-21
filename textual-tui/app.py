@@ -45,6 +45,7 @@ from utils.sqlite_db import (
     load_categories,
     move_todo,
     rearrange_categories,
+    rename_category,
     rearrange_todos,
     set_default_extra_weeks,
     update_todo_priority,
@@ -371,6 +372,7 @@ class TodoApp(App[None]):
         Binding("K", "move_todo_up", show=False),
         Binding("up", "move_up", show=False),
         Binding("a", "add_todo", "Add", show=False),
+        Binding("n", "rename_category", "Rename category", show=False),
         Binding("v", "view_todo", "View", show=False),
         Binding("d", "date_or_delete", "Date", show=False),
         Binding("x", "delete_current", "Delete", show=False),
@@ -715,6 +717,7 @@ class TodoApp(App[None]):
                 ("1-9", "switch"),
                 ("j/k", "previous/next category"),
                 ("a", "add category"),
+                ("n", "rename category"),
                 ("x", "delete category"),
                 ("r", "reorder categories"),
                 ("i", "select"),
@@ -1045,6 +1048,26 @@ class TodoApp(App[None]):
             ),
             self._added_todo,
         )
+
+    def action_rename_category(self) -> None:
+        if self.select_mode or self.date_filter_mode or not self.current_category:
+            return
+        category = self.current_category
+        self.push_screen(
+            FormDialog("Rename category", [("Name", category.get("categoryName", ""), False)]),
+            lambda values: self._renamed_category(values, category),
+        )
+
+    def _renamed_category(self, values: list[str] | None, category: dict[str, Any]) -> None:
+        if values is None:
+            return
+        self.message = ""
+        if rename_category(category["id"], values[0], self.path, self._report_error):
+            self._load_data()
+            self._set_message("Category renamed")
+        else:
+            self._set_message(self.message or "Rename category failed")
+        self.refresh_view()
 
     def _added_category(self, values: list[str] | None) -> None:
         if values is None:

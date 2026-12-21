@@ -215,6 +215,27 @@ def delete_category(category_id: str, path: str | Path | None = None, on_error: 
         engine.dispose()
 
 
+def rename_category(category_id: str, name: str, path: str | Path | None = None, on_error: ErrorCallback = None) -> bool:
+    engine, session = _open_session(path)
+    try:
+        clean_name = name.strip()
+        if not clean_name:
+            raise ValueError("Category name cannot be empty")
+        category = session.get(Category, category_id)
+        if category is None:
+            raise ValueError("Category not found")
+        category.name = clean_name
+        session.commit()
+        return True
+    except (SQLAlchemyError, ValueError) as exc:
+        session.rollback()
+        _report(on_error, exc)
+        return False
+    finally:
+        session.close()
+        engine.dispose()
+
+
 def rearrange_categories(path: str | Path, category_id: str, new_place: int, on_error: ErrorCallback = None) -> bool:
     engine, session = _open_session(path)
     try:
